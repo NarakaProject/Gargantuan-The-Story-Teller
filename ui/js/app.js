@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { el, replaceChildren, svgIcon } from './dom.js';
+import { friendlyError } from './errors.js';
 import { getLanguage, loadLanguage, t } from './i18n.js';
 import { createAiSettingsController } from './views/ai-settings.js';
 import { createGameplayController } from './views/gameplay.js';
@@ -8,34 +9,21 @@ import { createLibraryController } from './views/library.js';
 import { createNewSessionController } from './views/new-session.js';
 
 const NAV_ITEMS = [
-  { id: 'overview', icon: 'compass', labelKey: 'nav.overview', tag: 'M1', active: true },
-  { id: 'library', icon: 'book', labelKey: 'nav.library', tag: 'M2', active: true },
-  { id: 'new-session', icon: 'plus-circle', labelKey: 'nav.newSession', tag: 'M3', active: true },
-  { id: 'gameplay', icon: 'feather', labelKey: 'nav.gameplay', tag: 'M5', active: true },
-  { id: 'history', icon: 'history', labelKey: 'nav.history', tag: 'M7', active: true },
-  { id: 'ai-settings', icon: 'cpu', labelKey: 'nav.aiSettings', tag: 'M4', active: true },
-  { id: 'app-settings', icon: 'sliders', labelKey: 'nav.appSettings', tag: 'M1', active: true }
-];
-
-const PLANNED_SECTIONS = {};
-
-const ROADMAP = [
-  { code: 'M1', key: 'milestone.m1', done: true },
-  { code: 'M2', key: 'milestone.m2', done: true },
-  { code: 'M3', key: 'milestone.m3', done: true },
-  { code: 'M4', key: 'milestone.m4', done: true },
-  { code: 'M5', key: 'milestone.m5', done: true },
-  { code: 'M6', key: 'milestone.m6', done: true },
-  { code: 'M7', key: 'milestone.m7', done: true },
-  { code: 'M8', key: 'milestone.m8', done: false },
-  { code: 'M9', key: 'milestone.m9', done: false }
+  { id: 'overview', icon: 'compass', labelKey: 'nav.overview' },
+  { id: 'library', icon: 'book', labelKey: 'nav.library' },
+  { id: 'new-session', icon: 'plus-circle', labelKey: 'nav.newSession' },
+  { id: 'gameplay', icon: 'feather', labelKey: 'nav.gameplay' },
+  { id: 'history', icon: 'history', labelKey: 'nav.history' },
+  { id: 'app-settings', icon: 'sliders', labelKey: 'nav.appSettings' }
 ];
 
 const state = {
   route: 'overview',
+  settingsTab: 'general', // 'general' | 'ai'
   settings: { uiLanguage: 'en', theme: 'system' },
   health: null,
   systemInfo: null,
+  overviewStats: { worlds: 0, stories: 0, aiReady: false, loaded: false },
   loadError: null
 };
 
@@ -82,6 +70,10 @@ function applyTheme(theme) {
 
 function getRouteFromHash() {
   const hash = window.location.hash.replace(/^#\/?/, '').trim();
+  if (hash === 'ai-settings') {
+    state.settingsTab = 'ai';
+    return 'app-settings';
+  }
   if (NAV_ITEMS.some((item) => item.id === hash)) return hash;
   return 'overview';
 }
@@ -111,8 +103,7 @@ function renderChrome() {
         },
         [
           svgIcon(item.icon),
-          el('span', { className: 'nav-label', text: t(item.labelKey) }),
-          el('span', { className: 'nav-tag', text: item.tag })
+          el('span', { className: 'nav-label', text: t(item.labelKey) })
         ]
       )
     ]);
@@ -134,104 +125,124 @@ function renderChrome() {
   );
 }
 
+async function refreshOverviewStats() {
+  try {
+    const [narRes, sessRes, provRes] = await Promise.all([
+      api.listNarratives().catch(() => ({ packs: [] })),
+      api.listSessions().catch(() => ({ sessions: [] })),
+      api.getProviders().catch(() => ({ ready: false }))
+    ]);
+    state.overviewStats = {
+      worlds: Array.isArray(narRes.packs) ? narRes.packs.length : 0,
+      stories: Array.isArray(sessRes.sessions) ? sessRes.sessions.length : 0,
+      aiReady: Boolean(provRes.ready),
+      loaded: true
+    };
+    if (state.route === 'overview') renderOverview();
+  } catch {
+    // Keep overview calm even if background summary stats fail
+  }
+}
+
 function renderOverview() {
   refs.pageEyebrow.textContent = t('overview.eyebrow');
   refs.pageTitle.textContent = t('overview.title');
 
   const nodes = [];
   if (state.loadError) {
-    nodes.push(el('div', { className: 'error-banner', text: t('error.loadFailed') }));
+    nodes.push(el('div', { className: 'error-banner', role: 'alert', text: friendlyError(state.loadError, 'error.loadFailed') }));
   }
 
+  const statsLine = state.overviewStats.loaded
+    ? `${state.overviewStats.worlds} ${t('overview.worldsCount')} · ${state.overviewStats.stories} ${t('overview.storiesCount')} · ${state.overviewStats.aiReady ? t('overview.statusAiReady') : t('overview.statusAiSetup')}`
+    : null;
+
   nodes.push(
-    el('section', { className: 'panel' }, [
-      el('p', { className: 'prose-lead', text: t('overview.lead') })
+    el('section', { className: 'panel overview-hero' }, [
+      el('p', { className: 'prose-lead', text: t('overview.lead') }),
+      el('div', { className: 'button-row' }, [
+        el('a', { href: '#new-session', className: 'btn btn-primary btn-link', text: t('overview.ctaNewStory') }),
+        el('a', { href: '#gameplay', className: 'btn btn-secondary btn-link', text: t('overview.ctaContinue') }),
+        el('a', { href: '#library', className: 'btn btn-secondary btn-link', text: t('overview.ctaLibrary') })
+      ]),
+      statsLine ? el('p', { className: 'overview-footer-note', text: statsLine }) : null
     ])
   );
 
-  if (state.systemInfo && state.health) {
-    const infoItems = [
-      { label: t('overview.fieldVersion'), value: state.systemInfo.version },
-      { label: t('overview.fieldMilestone'), value: state.systemInfo.milestone },
-      { label: t('overview.fieldNode'), value: state.systemInfo.runtime.nodeVersion },
-      { label: t('overview.fieldNetwork'), value: `${state.systemInfo.network.host} (${t('overview.fieldLoopback')})` },
-      { label: t('overview.fieldStorage'), value: `${state.systemInfo.storage.dataDirLabel}/ (${t('overview.fieldStorageReady')})` }
-    ];
-
-    nodes.push(
-      el('section', { className: 'panel' }, [
-        el('div', {}, [
-          el('h2', { className: 'section-heading', text: t('overview.runtimeTitle') }),
-          el('p', { className: 'body-muted', text: t('overview.runtimeDesc') })
-        ]),
-        el(
-          'div',
-          { className: 'info-grid' },
-          infoItems.map((item) =>
-            el('div', { className: 'info-item' }, [
-              el('span', { className: 'info-label', text: item.label }),
-              el('span', { className: 'info-value mono', text: item.value })
-            ])
-          )
-        )
-      ])
-    );
-  }
-
   nodes.push(
     el('section', { className: 'panel' }, [
-      el('div', {}, [
-        el('h2', { className: 'section-heading', text: t('overview.roadmapTitle') }),
-        el('p', { className: 'body-muted', text: t('overview.roadmapDesc') })
-      ]),
-      el(
-        'ul',
-        { className: 'roadmap-list' },
-        ROADMAP.map((item) =>
-          el('li', { className: 'roadmap-row' }, [
-            el('span', { className: 'roadmap-code', text: item.code }),
-            el('span', { text: t(item.key) }),
-            el('span', {
-              className: item.done ? 'roadmap-status is-done' : 'roadmap-status',
-              text: item.done ? t('status.active') : t('status.planned')
-            })
-          ])
-        )
-      )
+      el('h2', { className: 'section-heading', text: t('overview.gettingStartedTitle') }),
+      el('ol', { className: 'steps-list' }, [
+        el('li', { className: 'step-card' }, [
+          el('span', { className: 'step-num', text: '01' }),
+          el('strong', { className: 'step-title', text: t('overview.step1Title') }),
+          el('p', { className: 'step-desc', text: t('overview.step1Desc') })
+        ]),
+        el('li', { className: 'step-card' }, [
+          el('span', { className: 'step-num', text: '02' }),
+          el('strong', { className: 'step-title', text: t('overview.step2Title') }),
+          el('p', { className: 'step-desc', text: t('overview.step2Desc') })
+        ]),
+        el('li', { className: 'step-card' }, [
+          el('span', { className: 'step-num', text: '03' }),
+          el('strong', { className: 'step-title', text: t('overview.step3Title') }),
+          el('p', { className: 'step-desc', text: t('overview.step3Desc') })
+        ])
+      ])
     ])
+  );
+
+  const versionText = state.systemInfo?.version ? `v${state.systemInfo.version}` : '';
+  nodes.push(
+    el('p', {
+      className: 'field-hint',
+      text: versionText ? `${t('overview.footerPrivacy')} (${versionText})` : t('overview.footerPrivacy')
+    })
   );
 
   replaceChildren(refs.viewRoot, ...nodes);
 }
 
-function renderPlannedSection(sectionId) {
-  const cfg = PLANNED_SECTIONS[sectionId];
-  refs.pageEyebrow.textContent = `${t('planned.eyebrow')} · ${cfg.milestone}`;
-  refs.pageTitle.textContent = t(cfg.titleKey);
-
-  replaceChildren(
-    refs.viewRoot,
-    el('section', { className: 'panel' }, [
-      el('div', { className: 'panel-header' }, [
-        el('p', { className: 'body-muted', text: t(cfg.descKey) }),
-        el('span', { className: 'planned-badge', text: `${cfg.milestone} · ${t('status.planned')}` })
-      ]),
-      el('p', { className: 'prose-lead', text: t('planned.notice') }),
-      el('div', {}, [
-        el('h2', { className: 'section-heading', text: t('planned.expectedTitle') }),
-        el(
-          'ul',
-          { className: 'feature-list' },
-          cfg.items.map((key) => el('li', { text: t(key) }))
-        )
-      ])
-    ])
-  );
-}
-
 function renderAppSettings() {
   refs.pageEyebrow.textContent = t('settings.eyebrow');
   refs.pageTitle.textContent = t('settings.title');
+
+  const tabs = el('div', { className: 'editorial-tabs', role: 'tablist', 'aria-label': t('settings.title') }, [
+    el('button', {
+      id: 'settings-tab-general',
+      type: 'button',
+      role: 'tab',
+      className: 'editorial-tab',
+      'aria-selected': state.settingsTab === 'general' ? 'true' : 'false',
+      text: t('settings.tabGeneral'),
+      onClick: () => {
+        state.settingsTab = 'general';
+        if (window.location.hash === '#ai-settings') {
+          window.history.replaceState(null, '', '#app-settings');
+        }
+        renderAppSettings();
+      }
+    }),
+    el('button', {
+      id: 'settings-tab-ai',
+      type: 'button',
+      role: 'tab',
+      className: 'editorial-tab',
+      'aria-selected': state.settingsTab === 'ai' ? 'true' : 'false',
+      text: t('settings.tabAi'),
+      onClick: () => {
+        state.settingsTab = 'ai';
+        renderAppSettings();
+      }
+    })
+  ]);
+
+  if (state.settingsTab === 'ai') {
+    const aiPanel = el('div', { role: 'tabpanel', className: 'view-root' });
+    replaceChildren(refs.viewRoot, tabs, aiPanel);
+    aiSettingsView.render(aiPanel, refs, { embedded: true });
+    return;
+  }
 
   const currentLang = state.settings.uiLanguage;
   const currentTheme = state.settings.theme;
@@ -279,37 +290,40 @@ function renderAppSettings() {
 
   replaceChildren(
     refs.viewRoot,
-    state.loadError ? el('div', { className: 'error-banner', text: t('error.loadFailed') }) : null,
-    el('section', { className: 'panel' }, [
-      el('p', { className: 'body-muted', text: t('settings.desc') }),
-      el('div', { className: 'control-row' }, [
-        el('div', { className: 'control-label-group' }, [
-          el('span', { className: 'control-title', text: t('settings.languageTitle') }),
-          el('span', { className: 'control-desc', text: t('settings.languageDesc') })
+    tabs,
+    el('div', { role: 'tabpanel', className: 'view-root' }, [
+      state.loadError ? el('div', { className: 'error-banner', role: 'alert', text: friendlyError(state.loadError, 'error.loadFailed') }) : null,
+      el('section', { className: 'panel' }, [
+        el('p', { className: 'body-muted', text: t('settings.desc') }),
+        el('div', { className: 'control-row' }, [
+          el('div', { className: 'control-label-group' }, [
+            el('span', { className: 'control-title', text: t('settings.languageTitle') }),
+            el('span', { className: 'control-desc', text: t('settings.languageDesc') })
+          ]),
+          langGroup
         ]),
-        langGroup
+        el('div', { className: 'control-row' }, [
+          el('div', { className: 'control-label-group' }, [
+            el('span', { className: 'control-title', text: t('settings.themeTitle') }),
+            el('span', { className: 'control-desc', text: t('settings.themeDesc') })
+          ]),
+          themeGroup
+        ])
       ]),
-      el('div', { className: 'control-row' }, [
-        el('div', { className: 'control-label-group' }, [
-          el('span', { className: 'control-title', text: t('settings.themeTitle') }),
-          el('span', { className: 'control-desc', text: t('settings.themeDesc') })
+      el('section', { className: 'panel' }, [
+        el('div', { className: 'panel-header' }, [
+          el('div', {}, [
+            el('h2', { className: 'section-heading', text: t('settings.securityTitle') }),
+            el('p', { className: 'body-muted', text: t('settings.securityDesc') })
+          ]),
+          svgIcon('shield')
         ]),
-        themeGroup
-      ])
-    ]),
-    el('section', { className: 'panel' }, [
-      el('div', { className: 'panel-header' }, [
-        el('div', {}, [
-          el('h2', { className: 'section-heading', text: t('settings.securityTitle') }),
-          el('p', { className: 'body-muted', text: t('settings.securityDesc') })
-        ]),
-        svgIcon('shield')
-      ]),
-      el('ul', { className: 'feature-list' }, [
-        el('li', { text: t('settings.secLoopback') }),
-        el('li', { text: t('settings.secHostOrigin') }),
-        el('li', { text: t('settings.secRedaction') }),
-        el('li', { text: t('settings.secStorage') })
+        el('ul', { className: 'feature-list' }, [
+          el('li', { text: t('settings.secLoopback') }),
+          el('li', { text: t('settings.secHostOrigin') }),
+          el('li', { text: t('settings.secRedaction') }),
+          el('li', { text: t('settings.secStorage') })
+        ])
       ])
     ])
   );
@@ -327,12 +341,8 @@ function render() {
     gameplayView.render(refs.viewRoot, refs);
   } else if (state.route === 'history') {
     historyView.render(refs.viewRoot, refs);
-  } else if (state.route === 'ai-settings') {
-    aiSettingsView.render(refs.viewRoot, refs);
   } else if (state.route === 'app-settings') {
     renderAppSettings();
-  } else if (PLANNED_SECTIONS[state.route]) {
-    renderPlannedSection(state.route);
   } else {
     renderOverview();
   }
@@ -375,10 +385,22 @@ async function bootstrap() {
   await loadLanguage(state.settings.uiLanguage || 'en');
   applyTheme(state.settings.theme || 'system');
   render();
+  refreshOverviewStats();
 
   window.addEventListener('hashchange', () => {
     state.route = getRouteFromHash();
     render();
+    if (state.route === 'overview') refreshOverviewStats();
+    const main = document.getElementById('main-content');
+    if (main) main.focus({ preventScroll: true });
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && refs.navPanel.classList.contains('is-open')) {
+      refs.navPanel.classList.remove('is-open');
+      refs.mobileToggle.setAttribute('aria-expanded', 'false');
+      refs.mobileToggle.focus();
+    }
   });
 
   refs.mobileToggle.addEventListener('click', () => {

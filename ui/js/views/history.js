@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { el, replaceChildren } from '../dom.js';
-import { t } from '../i18n.js';
+import { formatBytes, formatTimestamp, friendlyError } from '../errors.js';
+import { getLanguage, t } from '../i18n.js';
 
 /**
  * M7 — History, Secret-Free Export/Re-Import, Local Backup/Restore & Response Previewer View.
@@ -68,7 +69,7 @@ export function createHistoryController({ showToast }) {
       }
       localState.loaded = true;
     } catch (err) {
-      localState.error = err.message || t('history.loadError');
+      localState.error = friendlyError(err, 'history.loadError');
     } finally {
       localState.loading = false;
       renderCurrent();
@@ -100,7 +101,7 @@ export function createHistoryController({ showToast }) {
       downloadJsonFile(`gargantuan-${localState.exportScope}-${stamp}.json`, res.bundle);
       showToast(t('history.exportCreatedToast'));
     } catch (err) {
-      localState.error = err.message || t('history.exportError');
+      localState.error = friendlyError(err, 'history.exportError');
       renderCurrent();
     }
   }
@@ -122,7 +123,7 @@ export function createHistoryController({ showToast }) {
       localState.importPreview = { bundle: parsed, preview: res.preview };
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('history.importPreviewError');
+      localState.error = friendlyError(err, 'history.importPreviewError');
       renderCurrent();
     }
   }
@@ -142,7 +143,7 @@ export function createHistoryController({ showToast }) {
       showToast(t('history.importDoneToast'));
       await loadAll();
     } catch (err) {
-      localState.error = err.message || t('history.importError');
+      localState.error = friendlyError(err, 'history.importError');
       renderCurrent();
     }
   }
@@ -155,7 +156,7 @@ export function createHistoryController({ showToast }) {
       showToast(t('history.backupCreatedToast'));
       await loadAll();
     } catch (err) {
-      localState.error = err.message || t('history.backupError');
+      localState.error = friendlyError(err, 'history.backupError');
       renderCurrent();
     }
   }
@@ -168,7 +169,7 @@ export function createHistoryController({ showToast }) {
       localState.restorePreview = res.preview;
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('history.backupError');
+      localState.error = friendlyError(err, 'history.backupError');
       renderCurrent();
     }
   }
@@ -186,7 +187,7 @@ export function createHistoryController({ showToast }) {
       showToast(t('history.restoreDoneToast'));
       await loadAll();
     } catch (err) {
-      localState.error = err.message || t('history.restoreError');
+      localState.error = friendlyError(err, 'history.restoreError');
       renderCurrent();
     }
   }
@@ -200,7 +201,7 @@ export function createHistoryController({ showToast }) {
       showToast(t('history.backupDeletedToast'));
       await loadAll();
     } catch (err) {
-      localState.error = err.message || t('history.backupError');
+      localState.error = friendlyError(err, 'history.backupError');
       renderCurrent();
     }
   }
@@ -226,7 +227,7 @@ export function createHistoryController({ showToast }) {
       );
       localState.previewResult = res.preview;
     } catch (err) {
-      localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('history.previewError'));
+      localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : friendlyError(err, 'history.previewError');
     } finally {
       localState.previewRunning = false;
       localState.previewAbort = null;
@@ -332,8 +333,8 @@ export function createHistoryController({ showToast }) {
           ? el('div', { className: 'preview-box', id: 'import-preview-box' }, [
               el('strong', { text: prev.valid ? t('history.previewValid') : t('history.previewInvalid') }),
               el('p', {
-                className: 'pack-meta mono',
-                text: `create:${prev.willCreate.length} · conflicts:${prev.conflicts.length} · compatible:${prev.compatible} · secretFree:${prev.secretFree}`
+                className: 'pack-meta',
+                text: `${prev.willCreate.length} ${t('history.previewSummaryNew')} · ${prev.conflicts.length} ${t('history.previewSummaryReplace')}`
               }),
               prev.errors.length > 0
                 ? el('ul', { className: 'feature-list' }, prev.errors.map((m) => el('li', { text: m })))
@@ -409,10 +410,10 @@ export function createHistoryController({ showToast }) {
       ]),
       prev
         ? el('section', { className: 'panel warning-box', id: 'restore-preview-box' }, [
-            el('strong', { text: `${t('history.restorePreviewTitle')} — ${prev.backupId}` }),
+            el('strong', { text: t('history.restorePreviewTitle') }),
             el('p', {
-              className: 'pack-meta mono',
-              text: `valid:${prev.valid} · create:${prev.willCreate?.length || 0} · conflicts:${prev.conflicts?.length || 0}`
+              className: 'pack-meta',
+              text: `${prev.willCreate?.length || 0} ${t('history.previewSummaryNew')} · ${prev.conflicts?.length || 0} ${t('history.previewSummaryReplace')}`
             }),
             prev.errors?.length > 0
               ? el('ul', { className: 'feature-list' }, prev.errors.map((m) => el('li', { text: m })))
@@ -456,10 +457,10 @@ export function createHistoryController({ showToast }) {
                 const confirming = localState.confirmDeleteBackupId === b.backupId;
                 return el('li', { className: 'pack-card', id: `backup-card-${b.backupId}` }, [
                   el('div', { className: 'pack-card-header' }, [
-                    el('strong', { text: b.label || b.backupId }),
-                    el('span', { className: 'tag-chip mono', text: b.corrupt ? 'corrupt' : `${b.manifest?.entryCount || 0} files · ${b.sizeBytes} B` })
+                    el('strong', { text: b.label || formatTimestamp(b.createdAt, getLanguage()) }),
+                    el('span', { className: 'tag-chip', text: b.corrupt ? t('history.backupCorruptLabel') : `${b.manifest?.entryCount || 0} ${t('history.backupFilesLabel')} · ${formatBytes(b.sizeBytes)}` })
                   ]),
-                  el('p', { className: 'pack-meta mono', text: `${b.backupId} · ${b.createdAt || '—'}` }),
+                  el('p', { className: 'pack-meta', text: formatTimestamp(b.createdAt, getLanguage()) }),
                   el('div', { className: 'button-row' }, [
                     el('button', {
                       type: 'button',
@@ -559,7 +560,7 @@ export function createHistoryController({ showToast }) {
         ? el('section', { className: 'panel turn-card-provisional', id: 'preview-result-panel' }, [
             el('div', { className: 'panel-header' }, [
               el('strong', { text: `${t('history.previewResultTitle')} · ${t(`gameplay.mode_${res.mode}`)}` }),
-              el('span', { className: 'tag-chip mono', text: `${res.parseMode} · committed:false` })
+              el('span', { className: 'tag-chip', text: t('history.previewReadOnlyBadge') })
             ]),
             el('div', { className: 'turn-narration', text: res.narration }),
             Array.isArray(res.dialogue) && res.dialogue.length > 0
@@ -585,8 +586,8 @@ export function createHistoryController({ showToast }) {
               ? el('div', { className: 'notice-box warning-box' }, res.warnings.map((w) => el('span', { text: w })))
               : null,
             el('p', {
-              className: 'field-hint mono',
-              text: `${res.providerMeta?.providerId || '—'} · ${res.providerMeta?.modelId || '—'} · ${res.providerMeta?.latencyMs || 0}ms · rev:${res.historyRevision} · seq:${res.baseSeq}`
+              className: 'field-hint',
+              text: `${res.providerMeta?.providerId || '—'} · ${res.providerMeta?.modelId || '—'}`
             })
           ])
         : null
@@ -604,28 +605,31 @@ export function createHistoryController({ showToast }) {
       return;
     }
 
-    const tabs = el('div', { className: 'segmented', role: 'group', 'aria-label': t('history.title') }, [
+    const tabs = el('div', { className: 'editorial-tabs', role: 'tablist', 'aria-label': t('history.title') }, [
       el('button', {
         id: 'history-tab-export',
         type: 'button',
-        className: 'segmented-btn',
-        'aria-pressed': localState.tab === 'export' ? 'true' : 'false',
+        role: 'tab',
+        className: 'editorial-tab',
+        'aria-selected': localState.tab === 'export' ? 'true' : 'false',
         text: t('history.tabExport'),
         onClick: () => { localState.tab = 'export'; renderCurrent(); }
       }),
       el('button', {
         id: 'history-tab-backups',
         type: 'button',
-        className: 'segmented-btn',
-        'aria-pressed': localState.tab === 'backups' ? 'true' : 'false',
+        role: 'tab',
+        className: 'editorial-tab',
+        'aria-selected': localState.tab === 'backups' ? 'true' : 'false',
         text: t('history.tabBackups'),
         onClick: () => { localState.tab = 'backups'; renderCurrent(); }
       }),
       el('button', {
         id: 'history-tab-preview',
         type: 'button',
-        className: 'segmented-btn',
-        'aria-pressed': localState.tab === 'preview' ? 'true' : 'false',
+        role: 'tab',
+        className: 'editorial-tab',
+        'aria-selected': localState.tab === 'preview' ? 'true' : 'false',
         text: t('history.tabPreview'),
         onClick: () => { localState.tab = 'preview'; renderCurrent(); }
       })
@@ -633,13 +637,15 @@ export function createHistoryController({ showToast }) {
 
     replaceChildren(
       container,
-      localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+      localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
       tabs,
-      localState.tab === 'export'
-        ? renderExportTab()
-        : localState.tab === 'backups'
-          ? renderBackupsTab()
-          : renderPreviewerTab()
+      el('div', { role: 'tabpanel' }, [
+        localState.tab === 'export'
+          ? renderExportTab()
+          : localState.tab === 'backups'
+            ? renderBackupsTab()
+            : renderPreviewerTab()
+      ])
     );
   }
 

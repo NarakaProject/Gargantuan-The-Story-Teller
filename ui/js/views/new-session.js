@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { el, replaceChildren } from '../dom.js';
+import { friendlyError } from '../errors.js';
 import { getLanguage, t } from '../i18n.js';
 
 /**
@@ -88,7 +89,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       }
       localState.loaded = true;
     } catch (err) {
-      localState.error = err.message || t('newSession.loadError');
+      localState.error = friendlyError(err, 'newSession.loadError');
     } finally {
       localState.loading = false;
       renderCurrent();
@@ -122,7 +123,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.charCreatedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.charCreateError');
+      localState.error = friendlyError(err, 'newSession.charCreateError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -141,7 +142,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.resolvedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.resolveError');
+      localState.error = friendlyError(err, 'newSession.resolveError');
       renderCurrent();
     }
   }
@@ -157,7 +158,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       });
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('newSession.prepareError');
+      localState.error = friendlyError(err, 'newSession.prepareError');
       renderCurrent();
     }
   }
@@ -184,11 +185,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.aiGeneratedToast'));
       await refresh();
     } catch (err) {
-      if (err.name === 'AbortError') {
-        localState.error = t('newSession.aiCancelledNotice');
-      } else {
-        localState.error = err.message || t('newSession.aiGenerateError');
-      }
+      localState.error = err.name === 'AbortError' ? t('newSession.aiCancelledNotice') : friendlyError(err, 'newSession.aiGenerateError');
     } finally {
       localState.generating = false;
       localState.activeAbort = null;
@@ -221,11 +218,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.revisionSavedToast'));
       await refresh();
     } catch (err) {
-      if (err.name === 'AbortError') {
-        localState.error = t('newSession.aiCancelledNotice');
-      } else {
-        localState.error = err.message || t('newSession.revisionError');
-      }
+      localState.error = err.name === 'AbortError' ? t('newSession.aiCancelledNotice') : friendlyError(err, 'newSession.revisionError');
     } finally {
       localState.generating = false;
       localState.activeAbort = null;
@@ -257,7 +250,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.manualSavedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.manualSaveError');
+      localState.error = friendlyError(err, 'newSession.manualSaveError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -288,7 +281,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.revisionSavedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.revisionError');
+      localState.error = friendlyError(err, 'newSession.revisionError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -307,7 +300,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.decisionSavedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.decisionError');
+      localState.error = friendlyError(err, 'newSession.decisionError');
       renderCurrent();
     }
   }
@@ -326,7 +319,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       showToast(t('newSession.draftCreatedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('newSession.draftError');
+      localState.error = friendlyError(err, 'newSession.draftError');
       renderCurrent();
     }
   }
@@ -345,7 +338,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
     if (!localState.activePack) {
       replaceChildren(
         container,
-        localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+        localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
         el('section', { className: 'panel' }, [
           el('p', { className: 'body-muted', text: t('newSession.noActivePack') }),
           el('a', { href: '#library', className: 'btn btn-primary btn-link', text: t('newSession.goLibraryBtn') })
@@ -362,13 +355,13 @@ export function createNewSessionController({ showToast, onOpenSession }) {
 
     replaceChildren(
       container,
-      localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+      localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
       // Step 1: Active world
       el('section', { className: 'panel' }, [
         el('div', { className: 'panel-header' }, [
           el('div', {}, [
             el('h2', { className: 'section-heading', text: localState.activePack.title }),
-            el('p', { className: 'body-muted mono', text: `${localState.activePack.id} · v${localState.activePack.version} · schema ${localState.activePack.schemaVersion}` })
+            el('p', { className: 'body-muted', text: `v${localState.activePack.version}` })
           ]),
           el('div', { className: 'button-row' }, [
             el('a', { href: '#library', className: 'btn btn-secondary btn-link', text: t('newSession.switchPackBtn') }),
@@ -396,7 +389,9 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                 return el('li', { className: isSelected ? 'pack-card is-active' : 'pack-card' }, [
                   el('div', { className: 'pack-card-header' }, [
                     el('strong', { text: ch.identity.displayName }),
-                    el('span', { className: 'tag-chip mono', text: `${ch.origin} · ${ch.epistemicStatus}` })
+                    ch.origin === 'user_created'
+                      ? el('span', { className: 'tag-chip', text: t('newSession.originManual') })
+                      : null
                   ]),
                   ch.profile.role ? el('p', { className: 'body-muted', text: ch.profile.role }) : null,
                   ch.profile.background ? el('p', { className: 'body-muted', text: ch.profile.background }) : null,
@@ -553,7 +548,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                 : null
             ]),
             localState.prepared
-              ? el('div', { className: 'notice-box mono', text: `canonSnapshotHash: ${localState.prepared.canonSnapshotHash.slice(0, 16)}… · provenance: ${localState.prepared.preparedRequest.provenanceReferences.length} refs` })
+              ? el('div', { className: 'notice-box', text: `${localState.prepared.preparedRequest.provenanceReferences.length} ${t('library.documentsHeading').toLowerCase()}` })
               : null,
             el('div', { className: 'preview-box' }, [
               el('strong', { text: t('newSession.manualTitle') }),
@@ -623,17 +618,25 @@ export function createNewSessionController({ showToast, onOpenSession }) {
             ...charIntegrations.map((intg) => {
               const warnings = (intg.validation?.findings || []).filter((f) => f.severity === 'warning');
               const ackSet = localState.ackedWarnings.get(intg.id) || new Set();
+              const stateLabelKey = {
+                pending_review: 'newSession.statePending',
+                approved: 'newSession.stateApproved',
+                rejected: 'newSession.stateRejected',
+                needs_revision: 'newSession.stateNeedsRevision',
+                superseded: 'newSession.stateSuperseded'
+              }[intg.state] || 'newSession.statePending';
+              const originLabel = intg.origin === 'ai_generated' ? t('newSession.originAi') : t('newSession.originManual');
               return el('div', { className: 'sub-card' }, [
                 el('div', { className: 'pack-card-header' }, [
-                  el('strong', { text: `${intg.id} (r${intg.revision})` }),
-                  el('span', { className: intg.state === 'approved' ? 'active-badge' : 'tag-chip mono', text: `${intg.state} · ${intg.origin}` })
+                  el('strong', { text: `${originLabel} · v${intg.revision}` }),
+                  el('span', { className: intg.state === 'approved' ? 'active-badge' : 'tag-chip', text: t(stateLabelKey) })
                 ]),
                 el('p', { className: 'body-muted', text: `${intg.output.startingPosition} — ${intg.output.initialSituation}` }),
                 (intg.validation?.findings || []).length > 0
                   ? el(
                       'ul',
                       { className: 'feature-list' },
-                      intg.validation.findings.map((f) => el('li', { text: `[${f.severity}] ${f.code}: ${f.message}` }))
+                      intg.validation.findings.map((f) => el('li', { text: f.message }))
                     )
                   : null,
                 intg.state === 'pending_review' && warnings.length > 0
@@ -653,7 +656,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                               renderCurrent();
                             }
                           }),
-                          el('span', { text: `${t('newSession.ackWarningPrefix')}: ${w.code}` })
+                          el('span', { text: `${t('newSession.ackWarningPrefix')}: ${w.message}` })
                         ])
                       )
                     ])
@@ -835,8 +838,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                   localState.drafts.map((d) =>
                     el('li', { className: 'sub-card' }, [
                       el('span', {
-                        className: 'mono',
-                        text: `${d.draftId} · ${d.characterDisplayName} · ${d.status} · hash:${d.canonSnapshotHash.slice(0, 12)}`
+                        text: `${d.characterDisplayName} · ${t('newSession.stepDraft').replace(/^4\.\s*/, '')}`
                       }),
                       el('div', { className: 'button-row' }, [
                         el('button', {
@@ -854,7 +856,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                                 onOpenSession(res.session.sessionId);
                               }
                             } catch (err) {
-                              localState.error = err.message || t('newSession.loadError');
+                              localState.error = friendlyError(err, 'newSession.loadError');
                               renderCurrent();
                             }
                           }

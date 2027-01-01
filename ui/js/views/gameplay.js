@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { el, replaceChildren } from '../dom.js';
+import { friendlyError } from '../errors.js';
 import { t } from '../i18n.js';
 
 /**
@@ -64,6 +65,13 @@ export function createGameplayController({ showToast }) {
         localState.failedRetryAvailable = true;
       }
     });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && localState.drawerOpen) {
+        localState.drawerOpen = false;
+        renderCurrent();
+        containerRef?.querySelector('#toggle-state-drawer-btn')?.focus();
+      }
+    });
   }
 
   function renderCurrent() {
@@ -126,7 +134,7 @@ export function createGameplayController({ showToast }) {
       localState.corruptSessions = res.corruptSessions || [];
       localState.loaded = true;
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
     } finally {
       localState.loading = false;
       renderCurrent();
@@ -149,7 +157,7 @@ export function createGameplayController({ showToast }) {
       localState.sessionData = res;
       localState.loaded = true;
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
       localState.sessionData = null;
     } finally {
       localState.loading = false;
@@ -241,7 +249,7 @@ export function createGameplayController({ showToast }) {
         ? t('gameplay.cancelledNotice')
         : err.code === 'STREAM_INTERRUPTED'
           ? t('gameplay.streamInterrupted')
-          : (err.message || t('gameplay.turnError'));
+          : friendlyError(err, 'gameplay.turnError');
     } finally {
       if (myToken === localState.streamToken) {
         localState.submitting = false;
@@ -323,7 +331,7 @@ export function createGameplayController({ showToast }) {
         ? t('gameplay.cancelledNotice')
         : err.code === 'STREAM_INTERRUPTED'
           ? t('gameplay.streamInterrupted')
-          : (err.message || t('gameplay.turnError'));
+          : friendlyError(err, 'gameplay.turnError');
     } finally {
       if (myToken === localState.streamToken) {
         localState.submitting = false;
@@ -357,7 +365,7 @@ export function createGameplayController({ showToast }) {
       );
       await openSession(localState.activeSessionId);
     } catch (err) {
-      localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('gameplay.turnError'));
+      localState.error = friendlyError(err, 'gameplay.turnError');
     } finally {
       localState.submitting = false;
       localState.activeAbort = null;
@@ -375,7 +383,7 @@ export function createGameplayController({ showToast }) {
       showToast(res.skipped ? t('gameplay.summaryUpToDateToast') : t('gameplay.summaryCreatedToast'));
       await openSession(localState.activeSessionId);
     } catch (err) {
-      localState.error = err.message || t('gameplay.summaryError');
+      localState.error = friendlyError(err, 'gameplay.summaryError');
     } finally {
       localState.summarizing = false;
       renderCurrent();
@@ -388,7 +396,7 @@ export function createGameplayController({ showToast }) {
       await api.updateSession(localState.activeSessionId, { autoSummarize: Boolean(enabled) });
       await openSession(localState.activeSessionId);
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
       renderCurrent();
     }
   }
@@ -404,7 +412,7 @@ export function createGameplayController({ showToast }) {
         await refreshList();
       }
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
       renderCurrent();
     }
   }
@@ -426,7 +434,7 @@ export function createGameplayController({ showToast }) {
       showToast(t('gameplay.stateSavedToast'));
       await openSession(localState.activeSessionId);
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
       renderCurrent();
     }
   }
@@ -443,7 +451,7 @@ export function createGameplayController({ showToast }) {
         await refreshList();
       }
     } catch (err) {
-      localState.error = err.message || t('gameplay.loadError');
+      localState.error = friendlyError(err, 'gameplay.loadError');
       renderCurrent();
     }
   }
@@ -453,9 +461,9 @@ export function createGameplayController({ showToast }) {
     const modeLabel = t(`gameplay.mode_${turn.mode || 'do'}`);
     return el('article', { className: `turn-card ${modeClass}`, id: `turn-${turn.turnId}` }, [
       el('div', { className: 'turn-header' }, [
-        el('span', { className: 'turn-mode-tag mono', text: `#${turn.seq} · ${modeLabel}` }),
+        el('span', { className: 'turn-mode-tag', text: modeLabel }),
         turn.parseMode === 'prose_fallback'
-          ? el('span', { className: 'tag-chip mono', text: t('gameplay.proseFallbackTag') })
+          ? el('span', { className: 'tag-chip', text: t('gameplay.proseFallbackTag') })
           : null
       ]),
       turn.playerInput
@@ -606,7 +614,7 @@ export function createGameplayController({ showToast }) {
         ]),
         latestSummary
           ? el('div', { className: 'notice-box' }, [
-              el('span', { className: 'field-hint mono', text: `seq ${latestSummary.coveredSeqRange.startSeq}–${latestSummary.coveredSeqRange.endSeq}` }),
+              el('span', { className: 'field-hint', text: `${t('gameplay.recapRangeLabel')} ${latestSummary.coveredSeqRange.startSeq}–${latestSummary.coveredSeqRange.endSeq}` }),
               el('p', { className: 'body-muted', text: latestSummary.rollingSummary })
             ])
           : el('p', {
@@ -616,9 +624,9 @@ export function createGameplayController({ showToast }) {
                 : t('gameplay.noSummaryYet')
             })
       ]),
-      el('div', { className: 'inspector-block field-hint mono' }, [
+      el('div', { className: 'inspector-block field-hint' }, [
         el('span', {
-          text: `${base.source.packTitle} v${base.source.packVersion} · ${base.frozenCharacter.displayName} · excerpts:${base.frozenExcerpts.length} · baseline:${base.baselineHash.slice(0, 10)}`
+          text: `${base.source.packTitle} · ${base.frozenCharacter.displayName}`
         })
       ])
     ]);
@@ -660,13 +668,15 @@ export function createGameplayController({ showToast }) {
           el('div', { className: 'button-row' }, [
             el('button', { type: 'button', className: 'btn btn-secondary', text: t('gameplay.backToListBtn'), onClick: closeSessionToList }),
             el('strong', { text: meta.title }),
-            el('span', { className: meta.status === 'active' ? 'active-badge' : 'tag-chip mono', text: meta.status })
+            el('span', { className: meta.status === 'active' ? 'active-badge' : 'tag-chip', text: meta.status === 'active' ? t('gameplay.statusActiveLabel') : t('gameplay.statusArchivedLabel') })
           ]),
           el('div', { className: 'button-row' }, [
             el('button', {
               type: 'button',
               className: 'btn btn-secondary',
               id: 'toggle-state-drawer-btn',
+              'aria-expanded': localState.drawerOpen ? 'true' : 'false',
+              'aria-controls': 'story-state-drawer',
               text: localState.drawerOpen ? t('gameplay.hideStateBtn') : t('gameplay.showStateBtn'),
               onClick: () => { localState.drawerOpen = !localState.drawerOpen; renderCurrent(); }
             }),
@@ -784,47 +794,50 @@ export function createGameplayController({ showToast }) {
                 }
               }
             }),
-            el('div', { className: 'button-row' }, [
-              el('button', {
-                id: 'submit-turn-btn',
-                type: 'button',
-                className: 'btn btn-primary',
-                disabled: archived || localState.submitting || !localState.inputText.trim(),
-                text: localState.submitting ? t('gameplay.generatingLabel') : t('gameplay.sendTurnBtn'),
-                onClick: () => handleSubmitTurn()
-              }),
-              localState.failedRetryAvailable
-                ? el('button', {
-                    id: 'retry-turn-btn',
-                    type: 'button',
-                    className: 'btn btn-secondary',
-                    disabled: localState.submitting,
-                    text: t('gameplay.retryBtn'),
-                    onClick: () => handleSubmitTurn({ isRetry: true })
-                  })
-                : null,
-              localState.submitting
-                ? el('button', {
-                    id: 'cancel-stream-btn',
-                    type: 'button',
-                    className: 'btn btn-secondary',
-                    text: t('gameplay.cancelBtn'),
-                    onClick: () => {
-                      abortActiveStream();
-                      localState.failedRetryAvailable = true;
-                      localState.error = t('gameplay.cancelledNotice');
-                      renderCurrent();
-                    }
-                  })
-                : null,
-              el('button', {
-                id: 'regenerate-turn-btn',
-                type: 'button',
-                className: 'btn btn-secondary',
-                disabled: archived || localState.submitting,
-                text: t('gameplay.regenerateBtn'),
-                onClick: handleRegenerateLast
-              })
+            el('div', { className: 'composer-footer' }, [
+              el('div', { className: 'button-row' }, [
+                el('button', {
+                  id: 'submit-turn-btn',
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  disabled: archived || localState.submitting || !localState.inputText.trim(),
+                  text: localState.submitting ? t('gameplay.generatingLabel') : t('gameplay.sendTurnBtn'),
+                  onClick: () => handleSubmitTurn()
+                }),
+                localState.failedRetryAvailable
+                  ? el('button', {
+                      id: 'retry-turn-btn',
+                      type: 'button',
+                      className: 'btn btn-secondary',
+                      disabled: localState.submitting,
+                      text: t('gameplay.retryBtn'),
+                      onClick: () => handleSubmitTurn({ isRetry: true })
+                    })
+                  : null,
+                localState.submitting
+                  ? el('button', {
+                      id: 'cancel-stream-btn',
+                      type: 'button',
+                      className: 'btn btn-secondary',
+                      text: t('gameplay.cancelBtn'),
+                      onClick: () => {
+                        abortActiveStream();
+                        localState.failedRetryAvailable = true;
+                        localState.error = t('gameplay.cancelledNotice');
+                        renderCurrent();
+                      }
+                    })
+                  : null,
+                el('button', {
+                  id: 'regenerate-turn-btn',
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  disabled: archived || localState.submitting,
+                  text: t('gameplay.regenerateBtn'),
+                  onClick: handleRegenerateLast
+                })
+              ]),
+              el('span', { className: 'field-hint', text: t('gameplay.shortcutHint') })
             ])
           ])
         : null
@@ -853,9 +866,12 @@ export function createGameplayController({ showToast }) {
               return el('li', { className: 'pack-card', id: `session-card-${s.sessionId}` }, [
                 el('div', { className: 'pack-card-header' }, [
                   el('strong', { className: 'pack-title', text: s.title }),
-                  el('span', { className: s.status === 'active' ? 'active-badge' : 'tag-chip mono', text: `${s.status} · ${s.turnCount} turns` })
+                  el('span', {
+                    className: s.status === 'active' ? 'active-badge' : 'tag-chip',
+                    text: `${s.status === 'active' ? t('gameplay.statusActiveLabel') : t('gameplay.statusArchivedLabel')} · ${s.turnCount} ${s.turnCount === 1 ? t('gameplay.turnSingular') : t('gameplay.turnPlural')}`
+                  })
                 ]),
-                el('p', { className: 'pack-meta mono', text: `${s.packTitle} · ${s.characterDisplayName} · ${s.language.toUpperCase()}` }),
+                el('p', { className: 'pack-meta', text: `${s.packTitle} · ${s.characterDisplayName}` }),
                 el('div', { className: 'button-row' }, [
                   el('button', {
                     type: 'button',
@@ -911,7 +927,7 @@ export function createGameplayController({ showToast }) {
 
     replaceChildren(
       container,
-      localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+      localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
       localState.activeSessionId && localState.sessionData
         ? renderSessionView()
         : renderSessionList()

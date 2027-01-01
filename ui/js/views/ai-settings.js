@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { el, replaceChildren } from '../dom.js';
+import { friendlyError } from '../errors.js';
 import { t } from '../i18n.js';
 
 /**
@@ -71,9 +72,10 @@ export function createAiSettingsController({ showToast }) {
 
   let containerRef = null;
   let savedRefs = null;
+  let embeddedMode = false;
 
   function renderCurrent() {
-    if (containerRef && savedRefs) renderInto(containerRef, savedRefs);
+    if (containerRef && savedRefs) renderInto(containerRef, savedRefs, { embedded: embeddedMode });
   }
 
   function syncDrafts(providersData) {
@@ -127,7 +129,7 @@ export function createAiSettingsController({ showToast }) {
       localState.loaded = true;
       triggerAutoDiscover(provRes);
     } catch (err) {
-      localState.error = err.message || t('aiSettings.loadError');
+      localState.error = friendlyError(err, 'aiSettings.loadError');
     } finally {
       localState.loading = false;
       renderCurrent();
@@ -148,7 +150,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.vaultCreatedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -166,7 +168,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.vaultUnlockedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -185,7 +187,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.vaultLockedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
       renderCurrent();
     }
   }
@@ -197,7 +199,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('settings.saved'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
       renderCurrent();
     }
   }
@@ -216,7 +218,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.credAddedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.credError');
+      localState.error = friendlyError(err, 'aiSettings.credError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -232,7 +234,7 @@ export function createAiSettingsController({ showToast }) {
       localState.batchPreview = res.preview;
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.batchError');
+      localState.error = friendlyError(err, 'aiSettings.batchError');
       renderCurrent();
     }
   }
@@ -257,7 +259,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.batchImportedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.batchError');
+      localState.error = friendlyError(err, 'aiSettings.batchError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -272,7 +274,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.credDeletedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.credError');
+      localState.error = friendlyError(err, 'aiSettings.credError');
       renderCurrent();
     }
   }
@@ -284,7 +286,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.credSelectedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.providerError');
+      localState.error = friendlyError(err, 'aiSettings.providerError');
       renderCurrent();
     }
   }
@@ -295,7 +297,7 @@ export function createAiSettingsController({ showToast }) {
       await api.setCredentialEnabled(providerId, credId, enabled);
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.credError');
+      localState.error = friendlyError(err, 'aiSettings.credError');
       renderCurrent();
     }
   }
@@ -325,7 +327,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.secretChangedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -341,7 +343,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.vaultUnlockedToast'));
       await refresh();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.vaultError');
+      localState.error = friendlyError(err, 'aiSettings.vaultError');
       renderCurrent();
     }
   }
@@ -355,7 +357,7 @@ export function createAiSettingsController({ showToast }) {
       showToast(t('aiSettings.providerSavedToast'));
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.providerError');
+      localState.error = friendlyError(err, 'aiSettings.providerError');
       renderCurrent();
     }
   }
@@ -368,7 +370,7 @@ export function createAiSettingsController({ showToast }) {
       if (enabled) triggerAutoDiscover(updated);
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.providerError');
+      localState.error = friendlyError(err, 'aiSettings.providerError');
       renderCurrent();
     }
   }
@@ -380,7 +382,7 @@ export function createAiSettingsController({ showToast }) {
       localState.providersData = updated;
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.providerError');
+      localState.error = friendlyError(err, 'aiSettings.providerError');
       renderCurrent();
     }
   }
@@ -434,7 +436,7 @@ export function createAiSettingsController({ showToast }) {
       }
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('aiSettings.providerError');
+      localState.error = friendlyError(err, 'aiSettings.providerError');
       renderCurrent();
     }
   }
@@ -471,10 +473,10 @@ export function createAiSettingsController({ showToast }) {
         cached: false,
         fetchedAt: prev?.fetchedAt || null,
         errorCode: err.code || 'PROVIDER_ERROR',
-        message: err.message || t('aiSettings.modelStatus_error'),
+        message: friendlyError(err, 'aiSettings.modelStatus_error'),
         models: prev?.models || []
       };
-      if (!silent) localState.error = err.message || t('aiSettings.providerError');
+      if (!silent) localState.error = friendlyError(err, 'aiSettings.providerError');
     } finally {
       renderCurrent();
     }
@@ -609,7 +611,7 @@ export function createAiSettingsController({ showToast }) {
       );
     } else if (v.state === 'corrupted') {
       bodyNodes.push(
-        el('div', { className: 'error-banner', text: v.corruptReason || t('aiSettings.vaultCorruptedDesc') }),
+        el('div', { className: 'error-banner', role: 'alert', text: t('aiSettings.vaultCorruptedDesc') }),
         v.hasBackup
           ? el('div', { className: 'preview-box' }, [
               el('label', { className: 'form-field' }, [
@@ -1020,16 +1022,13 @@ export function createAiSettingsController({ showToast }) {
     const labelKey = knownStatuses.has(status) ? `aiSettings.testStatus_${status}` : 'aiSettings.testStatus_unavailable';
     const isWarning = status === 'discovery_unsupported' || status === 'model_unavailable';
     const isOk = Boolean(res.ok && status === 'ready');
-    const prefix = isOk ? 'OK' : (status === 'discovery_unsupported' ? 'UNVERIFIED' : (status === 'model_unavailable' ? 'WARN' : 'FAIL'));
     const className = compact
-      ? (isOk ? 'field-hint mono' : isWarning ? 'field-hint mono' : 'field-hint mono')
-      : (isOk ? 'notice-box mono' : isWarning ? 'notice-box warning-box mono' : 'error-banner mono');
-    const details = `${prefix} · ${status} · ${res.latencyMs ?? 0}ms${res.errorCode ? ` · ${res.errorCode}` : ''}`;
+      ? 'field-hint'
+      : (isOk ? 'notice-box' : isWarning ? 'notice-box warning-box' : 'error-banner');
     if (compact) {
-      return el('span', { className, text: `${details} — ${t(labelKey)}` });
+      return el('span', { className, text: t(labelKey) });
     }
-    return el('div', { id, className }, [
-      el('strong', { text: details }),
+    return el('div', { id, className, role: isOk || isWarning ? 'status' : 'alert' }, [
       el('span', { text: t(labelKey) })
     ]);
   }
@@ -1062,12 +1061,13 @@ export function createAiSettingsController({ showToast }) {
       el('div', { className: 'pack-card-header' }, [
         el('div', { className: 'button-row' }, [
           el('strong', { text: p.displayName }),
-          el('span', { className: 'protocol-badge', text: p.protocol || p.adapterType }),
-          p.apiKeyOptional ? el('span', { className: 'tag-chip mono', text: t('aiSettings.apiKeyOptionalBadge') }) : null
+          p.apiKeyOptional ? el('span', { className: 'tag-chip', text: t('aiSettings.apiKeyOptionalBadge') }) : null
         ]),
         el('span', {
-          className: p.credentialStatus === 'ready' || p.credentialStatus === 'optional' ? 'active-badge' : 'tag-chip mono',
-          text: `${p.enabled ? p.credentialStatus : 'disabled'}${p.apiKeyOptional && p.credentialCount === 0 ? '' : ` · ${p.eligibleCount}/${p.credentialCount}`}`
+          className: p.credentialStatus === 'ready' || p.credentialStatus === 'optional' ? 'active-badge' : 'tag-chip',
+          text: p.enabled
+            ? (t(`aiSettings.credStatus_${p.credentialStatus}`) || p.credentialStatus)
+            : t('aiSettings.credStatus_disabled')
         })
       ]),
       el('div', { className: 'button-row' }, [
@@ -1305,11 +1305,14 @@ export function createAiSettingsController({ showToast }) {
     ]);
   }
 
-  function renderInto(container, refs) {
+  function renderInto(container, refs, { embedded = false } = {}) {
     containerRef = container;
     savedRefs = refs;
-    refs.pageEyebrow.textContent = t('aiSettings.eyebrow');
-    refs.pageTitle.textContent = t('aiSettings.title');
+    embeddedMode = Boolean(embedded);
+    if (!embeddedMode) {
+      refs.pageEyebrow.textContent = t('aiSettings.eyebrow');
+      refs.pageTitle.textContent = t('aiSettings.title');
+    }
 
     if (!localState.loaded && !localState.loading) {
       refresh();
@@ -1318,7 +1321,7 @@ export function createAiSettingsController({ showToast }) {
 
     replaceChildren(
       container,
-      localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+      localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
       el('section', { className: 'panel' }, [
         el('div', { className: 'panel-header' }, [
           el('p', { className: 'body-muted', text: t('aiSettings.desc') }),
@@ -1332,8 +1335,8 @@ export function createAiSettingsController({ showToast }) {
   }
 
   return {
-    render(container, refs) {
-      renderInto(container, refs);
+    render(container, refs, options) {
+      renderInto(container, refs, options);
     }
   };
 }

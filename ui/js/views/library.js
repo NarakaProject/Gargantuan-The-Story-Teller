@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { el, replaceChildren } from '../dom.js';
+import { formatBytes, friendlyError } from '../errors.js';
 import { t } from '../i18n.js';
 
 /**
@@ -69,7 +70,7 @@ export function createLibraryController({ showToast }) {
         }
       }
     } catch (err) {
-      localState.error = err.message || t('library.loadError');
+      localState.error = friendlyError(err, 'library.loadError');
     } finally {
       localState.loading = false;
       renderCurrent();
@@ -88,7 +89,7 @@ export function createLibraryController({ showToast }) {
       localState.inspectedActive = Boolean(res.active);
       renderCurrent();
     } catch (err) {
-      localState.error = err.message || t('library.inspectError');
+      localState.error = friendlyError(err, 'library.inspectError');
       renderCurrent();
     }
   }
@@ -124,7 +125,7 @@ export function createLibraryController({ showToast }) {
       });
       localState.docPreview = res.preview;
     } catch (err) {
-      localState.docError = err.message || t('library.docPreviewError');
+      localState.docError = friendlyError(err, 'library.docPreviewError');
     } finally {
       localState.docSubmitting = false;
       renderCurrent();
@@ -161,7 +162,7 @@ export function createLibraryController({ showToast }) {
       await refreshInspectedPack(localState.inspectedPack.id);
       await refreshList();
     } catch (err) {
-      localState.docError = err.message || t('library.docConfirmError');
+      localState.docError = friendlyError(err, 'library.docConfirmError');
     } finally {
       localState.docSubmitting = false;
       renderCurrent();
@@ -183,7 +184,7 @@ export function createLibraryController({ showToast }) {
       }
       renderCurrent();
     } catch (err) {
-      localState.docError = err.message || t('library.docInspectError');
+      localState.docError = friendlyError(err, 'library.docInspectError');
       renderCurrent();
     }
   }
@@ -197,7 +198,7 @@ export function createLibraryController({ showToast }) {
       await refreshInspectedPack(localState.inspectedPack.id);
       renderCurrent();
     } catch (err) {
-      localState.docError = err.message || t('library.docUpdateError');
+      localState.docError = friendlyError(err, 'library.docUpdateError');
       renderCurrent();
     }
   }
@@ -215,7 +216,7 @@ export function createLibraryController({ showToast }) {
       await refreshInspectedPack(localState.inspectedPack.id);
       await refreshList();
     } catch (err) {
-      localState.docError = err.message || t('library.docDeleteError');
+      localState.docError = friendlyError(err, 'library.docDeleteError');
       renderCurrent();
     }
   }
@@ -250,7 +251,7 @@ export function createLibraryController({ showToast }) {
       showToast(t('library.selectedToast'));
       await refreshList();
     } catch (err) {
-      localState.error = err.message || t('library.selectError');
+      localState.error = friendlyError(err, 'library.selectError');
       renderCurrent();
     }
   }
@@ -267,7 +268,7 @@ export function createLibraryController({ showToast }) {
       showToast(res.wasActive ? t('library.deletedActiveToast') : t('library.deletedToast'));
       await refreshList();
     } catch (err) {
-      localState.error = err.message || t('library.deleteError');
+      localState.error = friendlyError(err, 'library.deleteError');
       renderCurrent();
     }
   }
@@ -292,7 +293,7 @@ export function createLibraryController({ showToast }) {
       });
       localState.preview = res.preview;
     } catch (err) {
-      localState.importError = err.message || t('library.previewError');
+      localState.importError = friendlyError(err, 'library.previewError');
     } finally {
       localState.submitting = false;
       renderCurrent();
@@ -323,7 +324,7 @@ export function createLibraryController({ showToast }) {
       localState.inspectedActive = res.pack.id === res.activePackId;
       await refreshList();
     } catch (err) {
-      localState.importError = err.message || t('library.confirmError');
+      localState.importError = friendlyError(err, 'library.confirmError');
       renderCurrent();
     } finally {
       localState.submitting = false;
@@ -374,7 +375,7 @@ export function createLibraryController({ showToast }) {
       el('div', { className: 'panel-header' }, [
         el('div', {}, [
           el('h2', { className: 'section-heading', text: pack.metadata.title }),
-          el('p', { className: 'body-muted mono', text: `${pack.id} · v${pack.metadata.version} · ${pack.metadata.language} · schema ${pack.schemaVersion}` })
+          el('p', { className: 'body-muted', text: `v${pack.metadata.version} · ${pack.metadata.language.toUpperCase()}` })
         ]),
         el('div', { className: 'button-row' }, [
           localState.inspectedActive
@@ -582,14 +583,16 @@ export function createLibraryController({ showToast }) {
             { className: 'pack-list' },
             docs.map((doc, idx) => {
               const isConfirmingDel = localState.confirmDeleteDocId === doc.id;
+              const roleEntry = roleOptions.find(([val]) => val === doc.role);
+              const roleLabel = roleEntry ? t(roleEntry[1]) : doc.role;
               return el('li', { className: 'sub-card doc-card' }, [
                 el('div', { className: 'pack-card-header' }, [
-                  el('strong', { text: `${doc.order}. ${doc.title}` }),
-                  el('span', { className: 'tag-chip mono', text: `${doc.role} (${doc.roleAuthority})` })
+                  el('strong', { text: `${doc.order + 1}. ${doc.title}` }),
+                  el('span', { className: 'tag-chip', text: roleLabel })
                 ]),
                 el('p', {
-                  className: 'pack-meta mono',
-                  text: `${doc.id} · ${doc.sourceFormat.toUpperCase()} · r${doc.revision} · ${doc.byteLength} B · sha256:${doc.sha256.slice(0, 12)} · ${doc.counts.blocks} blk · ${doc.counts.sections} sec · ${doc.counts.ambiguities} amb`
+                  className: 'pack-meta',
+                  text: `${doc.sourceFormat.toUpperCase()} · ${formatBytes(doc.byteLength)} · v${doc.revision}`
                 }),
                 el('div', { className: 'button-row' }, [
                   el('button', {
@@ -900,7 +903,7 @@ export function createLibraryController({ showToast }) {
             }
           })
         ]),
-        localState.docError ? el('div', { className: 'error-banner', text: localState.docError }) : null,
+        localState.docError ? el('div', { className: 'error-banner', role: 'alert', text: localState.docError }) : null,
         el('div', { className: 'button-row' }, [
           el('button', {
             type: 'button',
@@ -914,11 +917,10 @@ export function createLibraryController({ showToast }) {
           ? el('div', { className: 'preview-box', id: 'doc-preview-result' }, [
               el('div', { className: 'panel-header' }, [
                 el('strong', { text: `${t('library.previewTitle')}: ${docPreview.title}` }),
-                el('span', { className: 'active-badge', text: `${docPreview.byteLength} B · ${docPreview.lineCount} L` })
+                el('span', { className: 'active-badge', text: formatBytes(docPreview.byteLength) })
               ]),
-              el('p', { className: 'body-muted mono', text: `id: ${docPreview.documentId} · sha256: ${docPreview.sha256}` }),
               docPreview.exceedsPackBudget
-                ? el('div', { className: 'error-banner', text: t('library.docExceedsBudgetError') })
+                ? el('div', { className: 'error-banner', role: 'alert', text: t('library.docExceedsBudgetError') })
                 : null,
               docPreview.duplicate
                 ? el('div', { className: 'notice-box warning-box' }, [
@@ -1175,7 +1177,7 @@ export function createLibraryController({ showToast }) {
           }
         })
       ]),
-      localState.importError ? el('div', { className: 'error-banner', text: localState.importError }) : null,
+      localState.importError ? el('div', { className: 'error-banner', role: 'alert', text: localState.importError }) : null,
       el('div', { className: 'button-row' }, [
         el('button', {
           type: 'button',
@@ -1274,7 +1276,7 @@ export function createLibraryController({ showToast }) {
 
     replaceChildren(
       container,
-      localState.error ? el('div', { className: 'error-banner', text: localState.error }) : null,
+      localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
       localState.activePackWarning ? el('div', { className: 'notice-box warning-box', text: localState.activePackWarning }) : null,
       el('section', { className: 'panel' }, [
         el('div', { className: 'panel-header' }, [
