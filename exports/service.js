@@ -625,8 +625,8 @@ export class ExportService {
           }
           const { root } = this._rootForRelPath(item.path);
           await this._ensureDirTracked(path.dirname(item.diskPath), root, createdDirs, createdDirSet);
-          await writeFileAtomic(item.diskPath, item.buffer, { mode: 0o600, strictDirSync: true });
           rollbackItems.push({ diskPath: item.diskPath, prevBuffer });
+          await writeFileAtomic(item.diskPath, item.buffer, { mode: 0o600, strictDirSync: true });
         }
 
         // Reconcile every imported session directly inside its ALREADY-HELD lock.
