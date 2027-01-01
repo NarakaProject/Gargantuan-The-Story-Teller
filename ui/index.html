@@ -49,8 +49,6 @@
           </div>
           <div class="topbar-actions" id="topbar-actions">
             <button type="button" class="btn btn-ghost hidden" id="open-summary-btn" data-i18n="summaryBtn">Summary</button>
-            <button type="button" class="btn btn-ghost hidden" id="undo-turn-btn" data-i18n="undoBtn">Undo</button>
-            <button type="button" class="btn btn-ghost hidden" id="regen-btn" data-i18n="regenBtn">Regenerate</button>
           </div>
         </header>
 
@@ -68,7 +66,24 @@
               <button type="submit" class="btn btn-primary" id="send-btn" data-i18n="send">Send</button>
             </div>
           </div>
-          <div class="composer-hint" data-i18n="composerHint">Enter to send · Shift+Enter for new line</div>
+          <div class="composer-bar">
+            <div class="model-switcher">
+              <button
+                type="button"
+                class="model-pill"
+                id="model-pill-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="model-popover"
+              >
+                <span class="dot" id="model-pill-dot"></span>
+                <span class="model-pill-label" id="model-pill-label">Model</span>
+                <span class="model-pill-caret" aria-hidden="true">⌃</span>
+              </button>
+              <div class="model-popover hidden" id="model-popover" role="menu"></div>
+            </div>
+            <div class="composer-hint" data-i18n="composerHint">Enter to send · Shift+Enter for new line</div>
+          </div>
         </form>
       </main>
     </div>

@@ -63,15 +63,250 @@ async function api(url, method = 'GET', body) {
   return data;
 }
 
-function isAiReady() {
-  if (!state.settings) return false;
-  const p = state.settings.providers?.[state.settings.activeProvider];
-  if (!p?.model?.trim()) return false;
-  if (state.settings.activeProvider === 'local') return true;
-  return p.keysText.split(/\r?\n/).some((line) => {
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function makeIcon(paths) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+const ICONS = {
+  regen: ['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5'],
+  copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+  edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'],
+  undo: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6']
+};
+
+/**
+ * Lightweight, XSS-safe Markdown renderer using DOM nodes exclusively (no innerHTML).
+ * Supports: ***bold italic***, **bold**, *italic*, `code`, > blockquotes,
+ * bullet lists (- / *), numbered lists (1.), and horizontal rules (---).
+ */
+function appendInlineMarkdown(target, text) {
+  const re = /(`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      target.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = tok.slice(1, -1);
+      target.appendChild(code);
+    } else if (tok.startsWith('***')) {
+      const strong = document.createElement('strong');
+      const em = document.createElement('em');
+      em.textContent = tok.slice(3, -3);
+      strong.appendChild(em);
+      target.appendChild(strong);
+    } else if (tok.startsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = tok.slice(2, -2);
+      target.appendChild(strong);
+    } else if (tok.startsWith('*')) {
+      const em = document.createElement('em');
+      em.textContent = tok.slice(1, -1);
+      target.appendChild(em);
+    }
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    target.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function renderMarkdown(container, rawText) {
+  const frag = document.createDocumentFragment();
+  const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+
+  const flushParagraph = (paraLines) => {
+    if (paraLines.length === 0) return;
+    const p = document.createElement('p');
+    paraLines.forEach((line, idx) => {
+      if (idx > 0) p.appendChild(document.createElement('br'));
+      appendInlineMarkdown(p, line);
+    });
+    frag.appendChild(p);
+  };
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      frag.appendChild(document.createElement('hr'));
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(trimmed)) {
+      const quoteLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      const bq = document.createElement('blockquote');
+      quoteLines.forEach((ql, idx) => {
+        if (idx > 0) bq.appendChild(document.createElement('br'));
+        appendInlineMarkdown(bq, ql);
+      });
+      frag.appendChild(bq);
+      continue;
+    }
+
+    // Bullet list
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        const li = document.createElement('li');
+        appendInlineMarkdown(li, lines[i].trim().replace(/^[-*+]\s+/, ''));
+        ul.appendChild(li);
+        i += 1;
+      }
+      frag.appendChild(ul);
+      continue;
+    }
+
+    // Numbered list
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        const li = document.createElement('li');
+        appendInlineMarkdown(li, lines[i].trim().replace(/^\d+[.)]\s+/, ''));
+        ol.appendChild(li);
+        i += 1;
+      }
+      frag.appendChild(ol);
+      continue;
+    }
+
+    // Regular paragraph
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i].trim();
+      if (!cur || /^(?:---+|\*\*\*+|___+)$/.test(cur) || /^>\s?/.test(cur) || /^[-*+]\s+/.test(cur) || /^\d+[.)]\s+/.test(cur)) {
+        break;
+      }
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    flushParagraph(paraLines);
+  }
+
+  container.replaceChildren(frag);
+}
+
+function hasUsableKeys(providerId, pCfg) {
+  if (!pCfg?.model?.trim()) return false;
+  if (providerId === 'local') return true;
+  return String(pCfg.keysText || '').split(/\r?\n/).some((line) => {
     const s = line.trim();
     return s && !s.startsWith('#') && !/[|:=,]$/.test(s);
   });
+}
+
+function closeModelPopover() {
+  $('model-popover')?.classList.add('hidden');
+  $('model-pill-btn')?.setAttribute('aria-expanded', 'false');
+}
+
+function updateModelPill() {
+  const pillLabel = $('model-pill-label');
+  const pillDot = $('model-pill-dot');
+  if (!pillLabel || !pillDot || !state.settings) return;
+  const activeId = state.settings.activeProvider;
+  const p = state.settings.providers?.[activeId];
+  const ready = hasUsableKeys(activeId, p);
+  pillLabel.textContent = p?.model?.trim() || activeId;
+  pillDot.className = ready ? 'dot ready' : 'dot';
+}
+
+function renderModelPopover() {
+  const pop = $('model-popover');
+  if (!pop || !state.settings) return;
+  pop.replaceChildren();
+
+  let count = 0;
+  for (const prov of PROVIDERS) {
+    const pCfg = state.settings.providers?.[prov.id];
+    const ready = hasUsableKeys(prov.id, pCfg);
+    if (!ready && state.settings.activeProvider !== prov.id) continue;
+    count += 1;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.role = 'menuitem';
+    btn.className = state.settings.activeProvider === prov.id ? 'model-pop-item active' : 'model-pop-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'model-pop-meta';
+    const provSpan = document.createElement('span');
+    provSpan.className = 'model-pop-prov';
+    provSpan.textContent = prov.label;
+    const modelSpan = document.createElement('span');
+    modelSpan.className = 'model-pop-model';
+    modelSpan.textContent = pCfg?.model?.trim() || '—';
+    meta.append(provSpan, modelSpan);
+
+    const dot = document.createElement('span');
+    dot.className = ready ? 'dot ready' : 'dot';
+    btn.append(meta, dot);
+
+    btn.addEventListener('click', async () => {
+      closeModelPopover();
+      try {
+        state.settings = await api('/api/settings', 'PUT', { activeProvider: prov.id });
+        applyThemeAndLang();
+        toast(`${prov.label}: ${pCfg?.model || ''}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    pop.appendChild(btn);
+  }
+
+  if (count === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-hint';
+    empty.textContent = t('noOtherProviders');
+    pop.appendChild(empty);
+  }
+
+  const div = document.createElement('div');
+  div.className = 'model-pop-divider';
+  pop.appendChild(div);
+
+  const manage = document.createElement('button');
+  manage.type = 'button';
+  manage.role = 'menuitem';
+  manage.className = 'model-pop-item';
+  manage.textContent = t('openAiSettingsShort');
+  manage.addEventListener('click', () => {
+    closeModelPopover();
+    openAiModal();
+  });
+  pop.appendChild(manage);
+}
+
+function isAiReady() {
+  if (!state.settings) return false;
+  const p = state.settings.providers?.[state.settings.activeProvider];
+  return hasUsableKeys(state.settings.activeProvider, p);
 }
 
 function applyThemeAndLang() {
@@ -87,6 +322,8 @@ function applyThemeAndLang() {
   $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
   $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
   $('ai-status-dot').className = isAiReady() ? 'dot ready' : 'dot';
+  $('model-pill-btn')?.setAttribute('title', t('switchModel'));
+  updateModelPill();
 }
 
 function closeSidebar() {
@@ -150,9 +387,8 @@ function renderMain() {
 
   const hasSession = Boolean(session);
   $('open-summary-btn').classList.toggle('hidden', !hasSession);
-  $('undo-turn-btn').classList.toggle('hidden', !hasSession || session.messages.length === 0);
-  $('regen-btn').classList.toggle('hidden', !hasSession || !session.messages.some((m) => m.role === 'assistant'));
   composer.classList.toggle('hidden', !hasSession);
+  updateModelPill();
 
   if (!session) {
     $('topbar-world').textContent = '';
@@ -229,15 +465,40 @@ function renderMain() {
   stream.className = 'chat-stream';
   stream.id = 'chat-stream';
 
-  for (const msg of session.messages) {
-    stream.appendChild(buildMessageEl(msg));
-  }
+  const lastAssistantIdx = session.messages.reduce((acc, m, idx) => (m.role === 'assistant' ? idx : acc), -1);
+  session.messages.forEach((msg, idx) => {
+    stream.appendChild(buildMessageEl(msg, idx === lastAssistantIdx));
+  });
 
   chat.replaceChildren(stream);
   chat.scrollTop = chat.scrollHeight;
 }
 
-function buildMessageEl(msg) {
+function makeActionBtn(iconPaths, label, onClick, { extraClass = '', disabled = false } = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = extraClass ? `msg-action ${extraClass}` : 'msg-action';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.disabled = disabled;
+  btn.appendChild(makeIcon(iconPaths));
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+async function handleUndoLastTurn() {
+  if (!state.activeSession || state.streaming) return;
+  try {
+    const res = await api(`/api/sessions/${state.activeSession.id}/last`, 'DELETE');
+    state.activeSession = res.session;
+    renderSidebar();
+    renderMain();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function buildMessageEl(msg, isLastAssistant = false) {
   const wrap = document.createElement('article');
   wrap.className = msg.role === 'user' ? 'message message-user' : 'message message-assistant';
   wrap.dataset.id = msg.id;
@@ -277,32 +538,36 @@ function buildMessageEl(msg) {
   if (msg.role === 'user') {
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble';
-    bubble.textContent = msg.content;
+    renderMarkdown(bubble, msg.content);
     wrap.appendChild(bubble);
   } else {
     const prose = document.createElement('div');
     prose.className = 'message-prose';
-    prose.textContent = msg.content;
+    renderMarkdown(prose, msg.content);
     wrap.appendChild(prose);
   }
 
   const meta = document.createElement('div');
-  meta.className = 'message-meta';
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'msg-action';
-  editBtn.textContent = t('edit');
-  editBtn.addEventListener('click', () => { state.editingMsgId = msg.id; renderMain(); });
+  meta.className = isLastAssistant ? 'message-meta always-visible' : 'message-meta';
 
-  const copyBtn = document.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'msg-action';
-  copyBtn.textContent = t('copy');
-  copyBtn.addEventListener('click', () => {
-    navigator.clipboard?.writeText(msg.content).then(() => toast(t('copied')));
-  });
+  if (isLastAssistant) {
+    meta.append(
+      makeActionBtn(ICONS.regen, t('regenBtn'), () => sendChat({ regenerate: true }), { disabled: state.streaming }),
+      makeActionBtn(ICONS.copy, t('copy'), () => {
+        navigator.clipboard?.writeText(msg.content).then(() => toast(t('copied')));
+      }),
+      makeActionBtn(ICONS.edit, t('edit'), () => { state.editingMsgId = msg.id; renderMain(); }),
+      makeActionBtn(ICONS.undo, t('undoBtn'), handleUndoLastTurn, { extraClass: 'danger', disabled: state.streaming })
+    );
+  } else {
+    meta.append(
+      makeActionBtn(ICONS.edit, t('edit'), () => { state.editingMsgId = msg.id; renderMain(); }),
+      makeActionBtn(ICONS.copy, t('copy'), () => {
+        navigator.clipboard?.writeText(msg.content).then(() => toast(t('copied')));
+      })
+    );
+  }
 
-  meta.append(editBtn, copyBtn);
   wrap.appendChild(meta);
   return wrap;
 }
@@ -339,8 +604,6 @@ function setStreamingUi(active) {
   state.streaming = active;
   $('send-btn').classList.toggle('hidden', active);
   $('stop-btn').classList.toggle('hidden', !active);
-  $('regen-btn').disabled = active;
-  $('undo-turn-btn').disabled = active;
 }
 
 async function sendChat({ message = '', opening = false, regenerate = false } = {}) {
@@ -407,9 +670,14 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
 
       if (name === 'text_delta' && data.text) {
         fullText += data.text;
-        tempProse.textContent = fullText;
-        if (chatArea.scrollHeight - chatArea.scrollTop - chatArea.clientHeight < 140) {
-          chatArea.scrollTop = chatArea.scrollHeight;
+        if (!tempArticle.dataset.raf) {
+          tempArticle.dataset.raf = '1';
+          requestAnimationFrame(() => {
+            delete tempArticle.dataset.raf;
+            const nearBottom = chatArea.scrollHeight - chatArea.scrollTop - chatArea.clientHeight < 160;
+            renderMarkdown(tempProse, fullText);
+            if (nearBottom) chatArea.scrollTop = chatArea.scrollHeight;
+          });
         }
       } else if (name === 'warning' && data.message) {
         toast(data.message);
@@ -740,17 +1008,29 @@ $('composer-input').addEventListener('keydown', (e) => {
 });
 
 $('stop-btn').addEventListener('click', () => state.abortController?.abort());
-$('regen-btn').addEventListener('click', () => sendChat({ regenerate: true }));
-$('undo-turn-btn').addEventListener('click', async () => {
-  if (!state.activeSession || state.streaming) return;
-  try {
-    const res = await api(`/api/sessions/${state.activeSession.id}/last`, 'DELETE');
-    state.activeSession = res.session;
-    renderSidebar();
-    renderMain();
-  } catch (err) {
-    toast(err.message, true);
+
+$('model-pill-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const pop = $('model-popover');
+  const open = pop.classList.contains('hidden');
+  if (open) {
+    renderModelPopover();
+    pop.classList.remove('hidden');
+    $('model-pill-btn').setAttribute('aria-expanded', 'true');
+  } else {
+    closeModelPopover();
   }
+});
+
+document.addEventListener('click', (e) => {
+  const switcher = $('model-popover')?.parentElement;
+  if (switcher && !switcher.contains(e.target)) {
+    closeModelPopover();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModelPopover();
 });
 
 refreshAll().catch((err) => toast(err.message, true));
