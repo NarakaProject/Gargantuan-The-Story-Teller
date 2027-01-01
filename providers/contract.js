@@ -108,8 +108,8 @@ export function normalizeHttpError(status, providerId, retryAfterHeader = null) 
   if (status === 404) {
     return makeProviderError(400, 'MODEL_UNSUPPORTED', `Requested model was not found on provider "${providerId}".`, { retryable: false });
   }
-  if (status === 429) {
-    return makeProviderError(429, 'PROVIDER_RATE_LIMITED', `Provider "${providerId}" rate limit reached.`, { retryable: true, retryAfterMs });
+  if (status === 402 || status === 429) {
+    return makeProviderError(429, 'PROVIDER_RATE_LIMITED', `Provider "${providerId}" rate limit or quota reached.`, { retryable: true, retryAfterMs });
   }
   if (status === 502 || status === 503 || status === 504) {
     return makeProviderError(503, 'PROVIDER_UNAVAILABLE', `Provider "${providerId}" is temporarily unavailable (HTTP ${status}).`, { retryable: true });

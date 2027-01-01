@@ -227,6 +227,8 @@ export function createGameplayController({ showToast }) {
           } else if (eventName === 'text_delta' && typeof data.text === 'string') {
             localState.streamText += data.text;
             scheduleProvisionalStreamFlush();
+          } else if (eventName === 'generation_warning' && data.message) {
+            showToast(data.message);
           } else if (eventName === 'generation_completed') {
             completed = true;
           } else if (eventName === 'generation_failed') {
@@ -302,6 +304,8 @@ export function createGameplayController({ showToast }) {
             } else if (eventName === 'text_delta' && typeof data.text === 'string') {
               localState.streamText += data.text;
               scheduleProvisionalStreamFlush();
+            } else if (eventName === 'generation_warning' && data.message) {
+              showToast(data.message);
             } else if (eventName === 'generation_completed') {
               completed = true;
             } else if (eventName === 'generation_failed') {

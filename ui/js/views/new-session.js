@@ -68,16 +68,30 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       const active = (list.packs || []).find((p) => p.id === list.activePackId) || null;
       localState.activePack = active;
       if (active) {
-        const [disc, intgs] = await Promise.all([
+        const [discRes, intgsRes] = await Promise.allSettled([
           api.discoverCharacters(active.id),
           api.listIntegrations(active.id)
         ]);
-        localState.candidates = disc.candidates || [];
-        localState.identityResolution = disc.identityResolution || { matches: [], conflicts: [], hasUnresolved: false };
-        localState.timelineReferences = disc.timelineReferences || [];
-        localState.providerConfigured = Boolean(disc.providerConfigured);
-        localState.integrations = intgs.integrations || [];
-        localState.drafts = intgs.drafts || [];
+        if (discRes.status === 'fulfilled') {
+          const disc = discRes.value;
+          localState.candidates = disc.candidates || [];
+          localState.identityResolution = disc.identityResolution || { matches: [], conflicts: [], hasUnresolved: false };
+          localState.timelineReferences = disc.timelineReferences || [];
+          localState.providerConfigured = Boolean(disc.providerConfigured);
+        } else {
+          localState.candidates = [];
+          localState.identityResolution = { matches: [], conflicts: [], hasUnresolved: false };
+          localState.timelineReferences = [];
+          localState.error = t('newSession.discoveryUnavailableWarning');
+        }
+        if (intgsRes.status === 'fulfilled') {
+          const intgs = intgsRes.value;
+          localState.integrations = intgs.integrations || [];
+          localState.drafts = intgs.drafts || [];
+        } else {
+          localState.integrations = [];
+          localState.drafts = [];
+        }
         if (localState.selectedCharId && !localState.candidates.some((c) => c.character.id === localState.selectedCharId)) {
           localState.selectedCharId = null;
           localState.prepared = null;
@@ -96,7 +110,54 @@ export function createNewSessionController({ showToast, onOpenSession }) {
     }
   }
 
-  async function handleCreateCharacter() {
+  async function quickStartCharacter(cand) {
+    if (!localState.activePack || !cand || localState.submitting) return;
+    localState.error = null;
+    localState.submitting = true;
+    renderCurrent();
+    try {
+      const packId = localState.activePack.id;
+      const charId = cand.character.id;
+      const existingApproved = localState.integrations.find((i) => i.characterId === charId && i.state === 'approved');
+      let sessionRes;
+      if (existingApproved) {
+        sessionRes = await api.createSession({ packId, characterId: charId, approvedIntegrationId: existingApproved.id, language: getLanguage() });
+      } else if (cand.candidateType === 'legacy_character') {
+        sessionRes = await api.createSession({ packId, characterId: charId, confirmLegacyBaseline: true, language: getLanguage() });
+      } else {
+        const worldTitle = localState.activePack.title || packId;
+        const createdIntg = await api.createManualIntegration(packId, {
+          characterId: charId,
+          language: getLanguage(),
+          openingAnchor: localState.openingAnchor.trim() || null,
+          output: {
+            startingPosition: worldTitle,
+            narrativeRelationship: `${cand.character.identity.displayName} enters the story in ${worldTitle}.`,
+            initialSituation: cand.character.profile?.background || `${cand.character.identity.displayName} begins a new journey in ${worldTitle}.`,
+            immediateContext: 'Opening scene.'
+          }
+        });
+        await api.decideIntegration(packId, createdIntg.integration.id, {
+          decision: 'approved',
+          acknowledgedWarnings: (createdIntg.integration.validation?.findings || [])
+            .filter((f) => f.severity === 'warning')
+            .map((f) => f.code)
+        });
+        sessionRes = await api.createSession({ packId, characterId: charId, approvedIntegrationId: createdIntg.integration.id, language: getLanguage() });
+      }
+      showToast(t('newSession.storyCreatedToast'));
+      if (typeof onOpenSession === 'function') {
+        onOpenSession(sessionRes.session.sessionId);
+      }
+    } catch (err) {
+      localState.error = friendlyError(err, 'newSession.draftError');
+    } finally {
+      localState.submitting = false;
+      renderCurrent();
+    }
+  }
+
+  async function handleCreateCharacter({ startImmediately = false } = {}) {
     if (!localState.activePack) return;
     if (!localState.newCharName.trim()) {
       localState.error = t('newSession.charNameRequired');
@@ -120,6 +181,12 @@ export function createNewSessionController({ showToast, onOpenSession }) {
       localState.newCharAliases = '';
       localState.newCharPersonality = '';
       localState.newCharBackground = '';
+      if (startImmediately) {
+        const cand = { candidateType: 'user_character', character: res.character };
+        localState.submitting = false;
+        await quickStartCharacter(cand);
+        return;
+      }
       showToast(t('newSession.charCreatedToast'));
       await refresh();
     } catch (err) {
@@ -398,7 +465,14 @@ export function createNewSessionController({ showToast, onOpenSession }) {
                   el('div', { className: 'button-row' }, [
                     el('button', {
                       type: 'button',
-                      className: isSelected ? 'btn btn-secondary' : 'btn btn-primary',
+                      className: 'btn btn-primary',
+                      disabled: localState.submitting,
+                      text: t('newSession.quickStartBtn'),
+                      onClick: () => quickStartCharacter(cand)
+                    }),
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary',
                       disabled: isSelected,
                       text: isSelected ? t('newSession.selectedBtn') : t('newSession.selectCharBtn'),
                       onClick: () => {
@@ -477,10 +551,18 @@ export function createNewSessionController({ showToast, onOpenSession }) {
               type: 'button',
               className: 'btn btn-primary',
               disabled: localState.submitting,
+              text: t('newSession.quickStartCreateBtn'),
+              onClick: () => handleCreateCharacter({ startImmediately: true })
+            }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary',
+              disabled: localState.submitting,
               text: t('newSession.createCharBtn'),
-              onClick: handleCreateCharacter
+              onClick: () => handleCreateCharacter({ startImmediately: false })
             })
-          ])
+          ]),
+          el('p', { className: 'field-hint', text: t('newSession.quickStartHint') })
         ])
       ]),
       // Step 3: Identity ambiguities (shown when present)

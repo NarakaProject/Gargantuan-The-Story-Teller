@@ -14,7 +14,7 @@ import { getProviderAdapter, listProviderAdapters } from './registry.js';
 
 const MAX_PER_PROVIDER = 2;
 const MAX_GLOBAL = 4;
-const MAX_POOL_ROTATION_ATTEMPTS = 3;
+const MAX_POOL_ROTATION_ATTEMPTS = 8;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const MAX_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
 const TRANSIENT_COOLDOWN_MS = 30_000;
@@ -119,23 +119,26 @@ export class ProviderOrchestrator {
     const vaultCreds = this.vaultService.listCredentials(providerId);
     if (vaultCreds.length === 0) return [];
 
-    if (pcfg.selectionMode === 'manual') {
-      if (!pcfg.activeCredentialId) return [];
-      const chosen = vaultCreds.find((c) => c.id === pcfg.activeCredentialId);
-      if (!chosen) return [];
-      const meta = this.configStore.getCredentialMeta(chosen.id);
-      return this.isCredentialEligible(meta, nowTs) ? [chosen] : [];
-    }
-
-    // Automatic deterministic round-robin across eligible pool credentials
-    const eligible = vaultCreds
+    const sortedEligible = vaultCreds
       .slice()
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
       .filter((c) => this.isCredentialEligible(this.configStore.getCredentialMeta(c.id), nowTs));
 
-    if (eligible.length === 0) return [];
-    const start = pcfg.poolCursor % eligible.length;
-    return [...eligible.slice(start), ...eligible.slice(0, start)];
+    if (sortedEligible.length === 0) return [];
+
+    if (pcfg.selectionMode === 'manual') {
+      // Keep the user's selected key first when eligible, and fall back to other eligible keys
+      // automatically if the primary key hits rate limit, quota, auth, or transient server failure.
+      if (!pcfg.activeCredentialId) return sortedEligible;
+      const chosenIdx = sortedEligible.findIndex((c) => c.id === pcfg.activeCredentialId);
+      if (chosenIdx === -1) return sortedEligible;
+      const chosen = sortedEligible[chosenIdx];
+      return [chosen, ...sortedEligible.slice(0, chosenIdx), ...sortedEligible.slice(chosenIdx + 1)];
+    }
+
+    // Automatic deterministic round-robin across eligible pool credentials
+    const start = pcfg.poolCursor % sortedEligible.length;
+    return [...sortedEligible.slice(start), ...sortedEligible.slice(0, start)];
   }
 
   isConfigured() {
@@ -773,6 +776,13 @@ export class ProviderOrchestrator {
           const action = await this.recordFailure(candidate.id, error);
           const hasNext = idx + 1 < maxTries;
           if (action === 'abort' || !hasNext) {
+            if (!hasNext && maxTries > 1 && action !== 'abort') {
+              throw makeProviderError(
+                error.statusCode || 429,
+                error.code || 'POOL_EXHAUSTED',
+                `All available API keys (${maxTries}) for "${providerId}" failed or are rate-limited. Wait briefly or add another key.`
+              );
+            }
             throw error;
           }
           if (action === 'retry_or_rotate') {
@@ -1090,8 +1100,20 @@ export class ProviderOrchestrator {
           const hasNext = idx + 1 < maxTries;
           // NEVER rotate after emitting partial text deltas to the player!
           if (emittedAnyDelta || action === 'abort' || !hasNext) {
+            if (!emittedAnyDelta && !hasNext && maxTries > 1 && action !== 'abort') {
+              throw makeProviderError(
+                error.statusCode || 429,
+                error.code || 'POOL_EXHAUSTED',
+                `All available API keys (${maxTries}) for "${providerId}" failed or are rate-limited. Wait briefly or add another key.`
+              );
+            }
             throw error;
           }
+          onEvent({
+            type: 'warning',
+            code: 'KEY_ROTATED',
+            message: `Switched to backup API key (${idx + 2}/${maxTries}).`
+          });
           if (action === 'retry_or_rotate') {
             const remaining = this.totalDeadlineMs - (Date.now() - startedAt);
             const delayMs = Math.min(750 + Math.floor(Math.random() * 200), Math.max(0, remaining - 100));

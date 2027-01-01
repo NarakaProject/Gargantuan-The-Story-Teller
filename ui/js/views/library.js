@@ -343,10 +343,8 @@ export function createLibraryController({ showToast }) {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.json')) {
         localState.importFormat = 'json';
-      } else if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+      } else {
         localState.importFormat = 'markdown';
-      } else if (lower.endsWith('.txt')) {
-        localState.importError = t('library.txtUseDocumentImportHint');
       }
       localState.preview = null;
       localState.importError = null;
@@ -715,42 +713,7 @@ export function createLibraryController({ showToast }) {
       el('div', { className: 'preview-box', id: 'add-document-panel' }, [
         el('strong', { text: t('library.addDocTitle') }),
         el('p', { className: 'body-muted', text: t('library.addDocDesc') }),
-        el('div', { className: 'segmented', role: 'group', 'aria-label': t('library.docFormatLabel') }, [
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': localState.docFormat === 'plaintext' ? 'true' : 'false',
-            text: t('library.formatPlaintext'),
-            onClick: () => {
-              localState.docFormat = 'plaintext';
-              localState.docPreview = null;
-              renderCurrent();
-            }
-          }),
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': localState.docFormat === 'markdown' ? 'true' : 'false',
-            text: 'Markdown (.md)',
-            onClick: () => {
-              localState.docFormat = 'markdown';
-              localState.docPreview = null;
-              renderCurrent();
-            }
-          })
-        ]),
         el('div', { className: 'form-grid' }, [
-          el('label', { className: 'form-field' }, [
-            el('span', { className: 'info-label', text: t('library.uploadFileLabel') }),
-            el('input', {
-              id: 'doc-file',
-              name: 'docFile',
-              type: 'file',
-              accept: '.txt,.md,.markdown',
-              className: 'file-input',
-              onChange: handleDocFileSelected
-            })
-          ]),
           el('label', { className: 'form-field' }, [
             el('span', { className: 'info-label', text: t('library.docTitleLabel') }),
             el('input', {
@@ -765,127 +728,15 @@ export function createLibraryController({ showToast }) {
               }
             })
           ]),
-          el('div', { className: 'form-field' }, [
-            el('span', { className: 'info-label', id: 'doc-role-label', text: t('library.docRoleLabel') }),
-            el('div', { className: 'custom-select' }, [
-              el(
-                'button',
-                {
-                  id: 'doc-role',
-                  type: 'button',
-                  className: 'custom-select-trigger',
-                  'aria-haspopup': 'listbox',
-                  'aria-expanded': localState.docRoleOpen ? 'true' : 'false',
-                  'aria-labelledby': 'doc-role-label doc-role',
-                  onClick: () => {
-                    localState.docRoleOpen = !localState.docRoleOpen;
-                    renderCurrent();
-                    if (localState.docRoleOpen) {
-                      window.requestAnimationFrame(() => {
-                        const activeOpt = document.querySelector('#doc-role-listbox [aria-selected="true"]');
-                        activeOpt?.focus();
-                      });
-                    }
-                  },
-                  onKeyDown: (e) => {
-                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      localState.docRoleOpen = true;
-                      renderCurrent();
-                      window.requestAnimationFrame(() => {
-                        const activeOpt = document.querySelector('#doc-role-listbox [aria-selected="true"]');
-                        activeOpt?.focus();
-                      });
-                    } else if (e.key === 'Escape' && localState.docRoleOpen) {
-                      localState.docRoleOpen = false;
-                      renderCurrent();
-                    }
-                  }
-                },
-                [
-                  el('span', {
-                    className: 'custom-select-value',
-                    text: t((roleOptions.find(([v]) => v === localState.docRole) || roleOptions[roleOptions.length - 1])[1])
-                  }),
-                  el('span', { className: 'custom-select-caret', 'aria-hidden': 'true', text: localState.docRoleOpen ? '▴' : '▾' })
-                ]
-              ),
-              localState.docRoleOpen
-                ? el(
-                    'ul',
-                    {
-                      id: 'doc-role-listbox',
-                      className: 'custom-select-menu',
-                      role: 'listbox',
-                      'aria-labelledby': 'doc-role-label'
-                    },
-                    roleOptions.map(([val, labelKey], idx) => {
-                      const isSelected = localState.docRole === val;
-                      return el('li', { role: 'presentation' }, [
-                        el('button', {
-                          type: 'button',
-                          role: 'option',
-                          className: isSelected ? 'custom-select-option is-selected' : 'custom-select-option',
-                          'aria-selected': isSelected ? 'true' : 'false',
-                          text: t(labelKey),
-                          onClick: () => {
-                            localState.docRole = val;
-                            localState.docRoleOpen = false;
-                            renderCurrent();
-                            document.getElementById('doc-role')?.focus();
-                          },
-                          onKeyDown: (e) => {
-                            const items = [...document.querySelectorAll('#doc-role-listbox .custom-select-option')];
-                            if (e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              items[(idx + 1) % items.length]?.focus();
-                            } else if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              items[(idx - 1 + items.length) % items.length]?.focus();
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              localState.docRoleOpen = false;
-                              renderCurrent();
-                              document.getElementById('doc-role')?.focus();
-                            } else if (e.key === 'Tab') {
-                              localState.docRoleOpen = false;
-                              renderCurrent();
-                            }
-                          }
-                        })
-                      ]);
-                    })
-                  )
-                : null
-            ])
-          ]),
           el('label', { className: 'form-field' }, [
-            el('span', { className: 'info-label', text: t('library.docOrderLabel') }),
+            el('span', { className: 'info-label', text: t('library.uploadFileLabel') }),
             el('input', {
-              id: 'doc-order',
-              name: 'docOrder',
-              type: 'number',
-              min: '0',
-              className: 'text-input mono',
-              placeholder: String(docs.length),
-              value: localState.docOrder,
-              onInput: (e) => {
-                localState.docOrder = e.target.value;
-              }
-            })
-          ]),
-          el('label', { className: 'form-field' }, [
-            el('span', { className: 'info-label', text: t('library.docIdLabel') }),
-            el('input', {
-              id: 'doc-id',
-              name: 'docId',
-              type: 'text',
-              className: 'text-input mono',
-              placeholder: t('library.docIdPlaceholder'),
-              value: localState.docId,
-              onInput: (e) => {
-                localState.docId = e.target.value;
-              }
+              id: 'doc-file',
+              name: 'docFile',
+              type: 'file',
+              accept: '.txt,.md,.markdown',
+              className: 'file-input',
+              onChange: handleDocFileSelected
             })
           ])
         ]),
@@ -894,7 +745,7 @@ export function createLibraryController({ showToast }) {
           el('textarea', {
             id: 'doc-content',
             name: 'docContent',
-            className: 'text-area mono',
+            className: 'text-area',
             rows: '6',
             placeholder: t('library.docContentPlaceholder'),
             value: localState.docContent,
@@ -902,6 +753,160 @@ export function createLibraryController({ showToast }) {
               localState.docContent = e.target.value;
             }
           })
+        ]),
+        el('details', { className: 'disclosure' }, [
+          el('summary', { className: 'disclosure-summary', text: t('library.advancedOptions') }),
+          el('div', { className: 'disclosure-body' }, [
+            el('div', { className: 'segmented', role: 'group', 'aria-label': t('library.docFormatLabel') }, [
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': localState.docFormat === 'plaintext' ? 'true' : 'false',
+                text: t('library.formatPlaintext'),
+                onClick: () => {
+                  localState.docFormat = 'plaintext';
+                  localState.docPreview = null;
+                  renderCurrent();
+                }
+              }),
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': localState.docFormat === 'markdown' ? 'true' : 'false',
+                text: 'Markdown (.md)',
+                onClick: () => {
+                  localState.docFormat = 'markdown';
+                  localState.docPreview = null;
+                  renderCurrent();
+                }
+              })
+            ]),
+            el('div', { className: 'form-grid' }, [
+              el('div', { className: 'form-field' }, [
+                el('span', { className: 'info-label', id: 'doc-role-label', text: t('library.docRoleLabel') }),
+                el('div', { className: 'custom-select' }, [
+                  el(
+                    'button',
+                    {
+                      id: 'doc-role',
+                      type: 'button',
+                      className: 'custom-select-trigger',
+                      'aria-haspopup': 'listbox',
+                      'aria-expanded': localState.docRoleOpen ? 'true' : 'false',
+                      'aria-labelledby': 'doc-role-label doc-role',
+                      onClick: () => {
+                        localState.docRoleOpen = !localState.docRoleOpen;
+                        renderCurrent();
+                        if (localState.docRoleOpen) {
+                          window.requestAnimationFrame(() => {
+                            const activeOpt = document.querySelector('#doc-role-listbox [aria-selected="true"]');
+                            activeOpt?.focus();
+                          });
+                        }
+                      },
+                      onKeyDown: (e) => {
+                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          localState.docRoleOpen = true;
+                          renderCurrent();
+                          window.requestAnimationFrame(() => {
+                            const activeOpt = document.querySelector('#doc-role-listbox [aria-selected="true"]');
+                            activeOpt?.focus();
+                          });
+                        } else if (e.key === 'Escape' && localState.docRoleOpen) {
+                          localState.docRoleOpen = false;
+                          renderCurrent();
+                        }
+                      }
+                    },
+                    [
+                      el('span', {
+                        className: 'custom-select-value',
+                        text: t((roleOptions.find(([v]) => v === localState.docRole) || roleOptions[roleOptions.length - 1])[1])
+                      }),
+                      el('span', { className: 'custom-select-caret', 'aria-hidden': 'true', text: localState.docRoleOpen ? '▴' : '▾' })
+                    ]
+                  ),
+                  localState.docRoleOpen
+                    ? el(
+                        'ul',
+                        {
+                          id: 'doc-role-listbox',
+                          className: 'custom-select-menu',
+                          role: 'listbox',
+                          'aria-labelledby': 'doc-role-label'
+                        },
+                        roleOptions.map(([val, labelKey], idx) => {
+                          const isSelected = localState.docRole === val;
+                          return el('li', { role: 'presentation' }, [
+                            el('button', {
+                              type: 'button',
+                              role: 'option',
+                              className: isSelected ? 'custom-select-option is-selected' : 'custom-select-option',
+                              'aria-selected': isSelected ? 'true' : 'false',
+                              text: t(labelKey),
+                              onClick: () => {
+                                localState.docRole = val;
+                                localState.docRoleOpen = false;
+                                renderCurrent();
+                                document.getElementById('doc-role')?.focus();
+                              },
+                              onKeyDown: (e) => {
+                                const items = [...document.querySelectorAll('#doc-role-listbox .custom-select-option')];
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  items[(idx + 1) % items.length]?.focus();
+                                } else if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  items[(idx - 1 + items.length) % items.length]?.focus();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  localState.docRoleOpen = false;
+                                  renderCurrent();
+                                  document.getElementById('doc-role')?.focus();
+                                } else if (e.key === 'Tab') {
+                                  localState.docRoleOpen = false;
+                                  renderCurrent();
+                                }
+                              }
+                            })
+                          ]);
+                        })
+                      )
+                    : null
+                ])
+              ]),
+              el('label', { className: 'form-field' }, [
+                el('span', { className: 'info-label', text: t('library.docOrderLabel') }),
+                el('input', {
+                  id: 'doc-order',
+                  name: 'docOrder',
+                  type: 'number',
+                  min: '0',
+                  className: 'text-input compact-number',
+                  placeholder: String(docs.length),
+                  value: localState.docOrder,
+                  onInput: (e) => {
+                    localState.docOrder = e.target.value;
+                  }
+                })
+              ]),
+              el('label', { className: 'form-field' }, [
+                el('span', { className: 'info-label', text: t('library.docIdLabel') }),
+                el('input', {
+                  id: 'doc-id',
+                  name: 'docId',
+                  type: 'text',
+                  className: 'text-input mono',
+                  placeholder: t('library.docIdPlaceholder'),
+                  value: localState.docId,
+                  onInput: (e) => {
+                    localState.docId = e.target.value;
+                  }
+                })
+              ])
+            ])
+          ])
         ]),
         localState.docError ? el('div', { className: 'error-banner', role: 'alert', text: localState.docError }) : null,
         el('div', { className: 'button-row' }, [
@@ -1107,68 +1112,23 @@ export function createLibraryController({ showToast }) {
         el('h2', { className: 'section-heading', text: t('library.importTitle') }),
         el('p', { className: 'body-muted', text: t('library.importDesc') })
       ]),
-      el('div', { className: 'control-row' }, [
-        el('div', { className: 'control-label-group' }, [
-          el('span', { className: 'control-title', text: t('library.importFormatLabel') })
-        ]),
-        el('div', { className: 'segmented', role: 'group', 'aria-label': t('library.importFormatLabel') }, [
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': localState.importFormat === 'markdown' ? 'true' : 'false',
-            text: 'Markdown',
-            onClick: () => {
-              localState.importFormat = 'markdown';
-              localState.preview = null;
-              renderCurrent();
-            }
-          }),
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': localState.importFormat === 'json' ? 'true' : 'false',
-            text: 'JSON',
-            onClick: () => {
-              localState.importFormat = 'json';
-              localState.preview = null;
-              renderCurrent();
-            }
-          })
-        ])
-      ]),
-      el('div', { className: 'form-grid' }, [
-        el('label', { className: 'form-field' }, [
-          el('span', { className: 'info-label', text: t('library.uploadFileLabel') }),
-          el('input', {
-            id: 'import-file',
-            name: 'importFile',
-            type: 'file',
-            accept: '.json,.md,.markdown,.txt',
-            className: 'file-input',
-            onChange: handleFileSelected
-          })
-        ]),
-        el('label', { className: 'form-field' }, [
-          el('span', { className: 'info-label', text: t('library.overrideIdLabel') }),
-          el('input', {
-            id: 'import-override-id',
-            name: 'overrideId',
-            type: 'text',
-            className: 'text-input mono',
-            placeholder: t('library.overrideIdPlaceholder'),
-            value: localState.overrideId,
-            onInput: (event) => {
-              localState.overrideId = event.target.value;
-            }
-          })
-        ])
+      el('label', { className: 'form-field' }, [
+        el('span', { className: 'info-label', text: t('library.uploadFileLabel') }),
+        el('input', {
+          id: 'import-file',
+          name: 'importFile',
+          type: 'file',
+          accept: '.json,.md,.markdown,.txt',
+          className: 'file-input',
+          onChange: handleFileSelected
+        })
       ]),
       el('label', { className: 'form-field' }, [
         el('span', { className: 'info-label', text: t('library.pasteContentLabel') }),
         el('textarea', {
           id: 'import-content',
           name: 'importContent',
-          className: 'text-area mono',
+          className: 'text-area',
           rows: '8',
           placeholder: t('library.pasteContentPlaceholder'),
           value: localState.importContent,
@@ -1176,6 +1136,52 @@ export function createLibraryController({ showToast }) {
             localState.importContent = event.target.value;
           }
         })
+      ]),
+      el('details', { className: 'disclosure' }, [
+        el('summary', { className: 'disclosure-summary', text: t('library.advancedOptions') }),
+        el('div', { className: 'disclosure-body' }, [
+          el('div', { className: 'control-row' }, [
+            el('span', { className: 'info-label', text: t('library.importFormatLabel') }),
+            el('div', { className: 'segmented', role: 'group', 'aria-label': t('library.importFormatLabel') }, [
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': localState.importFormat === 'markdown' ? 'true' : 'false',
+                text: 'Text / Markdown',
+                onClick: () => {
+                  localState.importFormat = 'markdown';
+                  localState.preview = null;
+                  renderCurrent();
+                }
+              }),
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': localState.importFormat === 'json' ? 'true' : 'false',
+                text: 'JSON',
+                onClick: () => {
+                  localState.importFormat = 'json';
+                  localState.preview = null;
+                  renderCurrent();
+                }
+              })
+            ])
+          ]),
+          el('label', { className: 'form-field' }, [
+            el('span', { className: 'info-label', text: t('library.overrideIdLabel') }),
+            el('input', {
+              id: 'import-override-id',
+              name: 'overrideId',
+              type: 'text',
+              className: 'text-input mono',
+              placeholder: t('library.overrideIdPlaceholder'),
+              value: localState.overrideId,
+              onInput: (event) => {
+                localState.overrideId = event.target.value;
+              }
+            })
+          ])
+        ])
       ]),
       localState.importError ? el('div', { className: 'error-banner', role: 'alert', text: localState.importError }) : null,
       el('div', { className: 'button-row' }, [

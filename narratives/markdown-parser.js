@@ -281,9 +281,19 @@ export function parseMarkdownNarrative(markdownText) {
   if (currentSection) sections.push(currentSection);
 
   const knownMeta = new Set(['id', 'schemaVersion', 'title', 'description', 'version', 'author', 'language', 'tags']);
+  const preambleRaw = cleanText(preamble.join('\n'));
+  const derivedTitle = (() => {
+    const candidate = preamble[0] || (sections[0] ? sections[0].title : '');
+    const stripped = cleanText(String(candidate).replace(/^[#>*\-+\d.)\s]+/, '')).slice(0, 64);
+    return stripped || 'Untitled World';
+  })();
+  const hasStructuredSections = sections.length > 0;
+  const fallbackDescription = preambleRaw
+    ? preambleRaw.split('\n').find((l) => l.trim())?.trim().slice(0, 180) || ''
+    : '';
   const metadata = {
-    title: meta.title || h1Title || '',
-    description: meta.description || preamble.join(' '),
+    title: meta.title || h1Title || derivedTitle,
+    description: meta.description || (hasStructuredSections ? preamble.join(' ') : fallbackDescription),
     version: meta.version || '1.0.0',
     author: meta.author || '',
     language: meta.language || 'en',
@@ -297,7 +307,7 @@ export function parseMarkdownNarrative(markdownText) {
   }
 
   const world = {
-    overview: '',
+    overview: !hasStructuredSections && preambleRaw ? preambleRaw : '',
     setting: '',
     history: [],
     timeline: [],
