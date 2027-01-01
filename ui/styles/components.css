@@ -298,6 +298,9 @@
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
   font-size: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .toast-region {

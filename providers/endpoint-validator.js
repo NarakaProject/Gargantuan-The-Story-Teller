@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import net from 'node:net';
 import { makeProviderError } from './contract.js';
 
@@ -180,6 +181,119 @@ export function validateEndpointUrl(rawUrl, { endpointScope = 'public_custom', a
     hostClass,
     origin: parsed.origin,
     pathname: parsed.pathname.replace(/\/+$/, '')
+  };
+}
+
+/**
+ * Default DNS resolver returning all OS-resolved A/AAAA records for a hostname.
+ * Never cached persistently and never modifies process-wide DNS configuration.
+ */
+export async function defaultDnsLookupAll(hostname) {
+  return dns.promises.lookup(hostname, { all: true, verbatim: true });
+}
+
+function unbracketHost(hostname) {
+  return String(hostname || '').replace(/^\[|\]$/g, '');
+}
+
+/**
+ * Validate EVERY resolved IP address against the exact same endpoint policy
+ * used for literal IPs. Mixed allowed + prohibited answers are rejected.
+ */
+export function validateResolvedAddresses(
+  parsed,
+  addresses,
+  { endpointScope = 'public_custom', allowLan = false, allowPrivate = false } = {}
+) {
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    throw makeProviderError(502, 'ENDPOINT_DNS_FAILED', 'Endpoint hostname resolved to no usable IP addresses.');
+  }
+
+  const normalized = [];
+  for (const entry of addresses) {
+    const rawAddr = typeof entry === 'string' ? entry : entry?.address;
+    const addr = unbracketHost(rawAddr).trim();
+    const family = net.isIP(addr);
+    if (family !== 4 && family !== 6) {
+      throw makeProviderError(502, 'ENDPOINT_DNS_FAILED', 'Endpoint DNS returned a malformed IP address.');
+    }
+    const addrClass = classifyEndpointHost(addr);
+
+    if (endpointScope === 'local') {
+      if (addrClass === 'blocked') {
+        throw makeProviderError(
+          400,
+          'BLOCKED_ENDPOINT_ADDRESS',
+          'Endpoint hostname resolved to a prohibited link-local, metadata, unspecified, or reserved address.'
+        );
+      }
+      if (addrClass === 'private_lan' && !allowLan) {
+        throw makeProviderError(
+          400,
+          'LAN_OPT_IN_REQUIRED',
+          'Endpoint hostname resolved to a private LAN address; enable "Allow LAN / private network" to permit it.'
+        );
+      }
+      if (addrClass === 'public' && parsed.protocol !== 'https:') {
+        throw makeProviderError(
+          400,
+          'INVALID_ENDPOINT_URL',
+          'Endpoint hostname resolved to a public address, which requires HTTPS.'
+        );
+      }
+    } else if (!allowPrivate && addrClass !== 'public') {
+      throw makeProviderError(
+        400,
+        'BLOCKED_ENDPOINT_ADDRESS',
+        'Endpoint hostname resolved to a prohibited non-public address.'
+      );
+    }
+
+    normalized.push({ address: addr, family, addrClass });
+  }
+
+  return normalized;
+}
+
+/**
+ * Full async endpoint validation including DNS resolution for hostnames.
+ * Literal IPv4/IPv6 addresses skip DNS lookup cleanly.
+ */
+export async function resolveAndValidateEndpointUrl(
+  rawUrl,
+  { endpointScope = 'public_custom', allowLan = false, allowPrivate = false, dnsLookup = defaultDnsLookupAll } = {}
+) {
+  const base = validateEndpointUrl(rawUrl, { endpointScope, allowLan, allowPrivate });
+  const hostname = unbracketHost(base.parsed.hostname);
+  const ipFamily = net.isIP(hostname);
+
+  if (ipFamily === 4 || ipFamily === 6) {
+    return {
+      ...base,
+      hostname,
+      isIpLiteral: true,
+      validatedAddresses: [{ address: hostname, family: ipFamily, addrClass: base.hostClass }]
+    };
+  }
+
+  let resolved;
+  try {
+    resolved = await dnsLookup(hostname);
+  } catch {
+    throw makeProviderError(502, 'ENDPOINT_DNS_FAILED', 'Failed to resolve endpoint hostname via DNS.');
+  }
+
+  const validatedAddresses = validateResolvedAddresses(base.parsed, resolved, {
+    endpointScope,
+    allowLan,
+    allowPrivate
+  });
+
+  return {
+    ...base,
+    hostname,
+    isIpLiteral: false,
+    validatedAddresses
   };
 }
 

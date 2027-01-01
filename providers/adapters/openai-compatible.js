@@ -6,6 +6,17 @@ import {
   readBoundedUtf8Stream
 } from '../contract.js';
 import { buildChatCompletionsUrl, buildModelsUrl } from '../endpoint-validator.js';
+import { createSafeFetch } from '../safe-http.js';
+
+const PASSTHROUGH_ERROR_CODES = new Set([
+  'INVALID_ENDPOINT_URL',
+  'BLOCKED_ENDPOINT_HOST',
+  'BLOCKED_ENDPOINT_ADDRESS',
+  'ENDPOINT_DNS_FAILED',
+  'LAN_OPT_IN_REQUIRED',
+  'INVALID_PROVIDER_RESPONSE',
+  'REQUEST_CANCELLED'
+]);
 
 /**
  * Generic OpenAI-compatible Chat Completions Adapter (M4.1).
@@ -45,7 +56,8 @@ export function createOpenAiCompatibleAdapter({
   apiKeyOptional = false,
   seedModels = [],
   supportsAttributionHeaders = false,
-  fetchImpl = globalThis.fetch
+  fetchImpl = null,
+  dnsLookup = undefined
 } = {}) {
   const resolveBaseUrl = (runtimeConfig = {}) => {
     if (fixedBaseUrl) return fixedBaseUrl;
@@ -60,6 +72,17 @@ export function createOpenAiCompatibleAdapter({
     endpointScope: endpointScope === 'official' ? 'public_custom' : endpointScope,
     allowLan: Boolean(runtimeConfig.allowLan)
   });
+
+  const getTransportFetch = (runtimeConfig = {}) => {
+    if (fetchImpl) return fetchImpl;
+    if (endpointScope !== 'official') {
+      return createSafeFetch({
+        ...urlOptions(runtimeConfig),
+        ...(dnsLookup ? { dnsLookup } : {})
+      });
+    }
+    return globalThis.fetch;
+  };
 
   return {
     providerId,
@@ -86,15 +109,19 @@ export function createOpenAiCompatibleAdapter({
       const url = fixedBaseUrl
         ? `${fixedBaseUrl}/models`
         : buildModelsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'GET',
           headers: buildAuthHeaders(apiKey, supportsAttributionHeaders ? runtimeConfig : {}),
           redirect: 'error',
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} model discovery was cancelled or timed out.`);
         }
@@ -138,6 +165,7 @@ export function createOpenAiCompatibleAdapter({
       const url = fixedBaseUrl
         ? `${fixedBaseUrl}/chat/completions`
         : buildChatCompletionsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
       const startedAt = Date.now();
 
       const body = JSON.stringify({
@@ -152,7 +180,7 @@ export function createOpenAiCompatibleAdapter({
 
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'POST',
           headers: {
             ...buildAuthHeaders(apiKey, supportsAttributionHeaders ? runtimeConfig : {}),
@@ -163,6 +191,9 @@ export function createOpenAiCompatibleAdapter({
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
         }
@@ -236,7 +267,7 @@ export function createOpenAiCompatibleAdapter({
                   ? 'invalid_credential'
                   : error.code === 'PROVIDER_RATE_LIMITED'
                     ? 'rate_limited'
-                    : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'LAN_OPT_IN_REQUIRED'
+                    : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'BLOCKED_ENDPOINT_ADDRESS' || error.code === 'ENDPOINT_DNS_FAILED' || error.code === 'LAN_OPT_IN_REQUIRED'
                       ? 'invalid_endpoint'
                       : 'unavailable',
           latencyMs: Date.now() - startedAt,

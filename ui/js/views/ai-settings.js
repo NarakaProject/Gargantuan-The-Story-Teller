@@ -1003,6 +1003,37 @@ export function createAiSettingsController({ showToast }) {
     ]);
   }
 
+  function renderTestResultBox(res, { compact = false, id = undefined } = {}) {
+    if (!res) return null;
+    const status = res.status || (res.ok ? 'ready' : 'unavailable');
+    const knownStatuses = new Set([
+      'ready',
+      'discovery_unsupported',
+      'auth_failed',
+      'invalid_credential',
+      'unreachable',
+      'rate_limited',
+      'model_unavailable',
+      'invalid_endpoint',
+      'unavailable'
+    ]);
+    const labelKey = knownStatuses.has(status) ? `aiSettings.testStatus_${status}` : 'aiSettings.testStatus_unavailable';
+    const isWarning = status === 'discovery_unsupported' || status === 'model_unavailable';
+    const isOk = Boolean(res.ok && status === 'ready');
+    const prefix = isOk ? 'OK' : (status === 'discovery_unsupported' ? 'UNVERIFIED' : (status === 'model_unavailable' ? 'WARN' : 'FAIL'));
+    const className = compact
+      ? (isOk ? 'field-hint mono' : isWarning ? 'field-hint mono' : 'field-hint mono')
+      : (isOk ? 'notice-box mono' : isWarning ? 'notice-box warning-box mono' : 'error-banner mono');
+    const details = `${prefix} · ${status} · ${res.latencyMs ?? 0}ms${res.errorCode ? ` · ${res.errorCode}` : ''}`;
+    if (compact) {
+      return el('span', { className, text: `${details} — ${t(labelKey)}` });
+    }
+    return el('div', { id, className }, [
+      el('strong', { text: details }),
+      el('span', { text: t(labelKey) })
+    ]);
+  }
+
   function renderProviderCard(p) {
     const draft = localState.configDrafts[p.providerId] || {
       modelId: p.config.modelId || '',
@@ -1176,12 +1207,7 @@ export function createAiSettingsController({ showToast }) {
           onClick: () => handleTestProvider(p.providerId)
         })
       ]),
-      testRes
-        ? el('div', {
-            className: testRes.ok ? 'notice-box mono' : 'error-banner mono',
-            text: `${testRes.ok ? 'OK' : 'FAIL'} · ${testRes.status} · ${testRes.latencyMs}ms${testRes.errorCode ? ` · ${testRes.errorCode}` : ''}`
-          })
-        : null,
+      testRes ? renderTestResultBox(testRes, { id: `test-result-${p.providerId}` }) : null,
       // Per-provider Credential Pool list (visible when vault unlocked)
       localState.vault.state === 'unlocked' && p.credentials.length > 0
         ? el(
@@ -1240,9 +1266,7 @@ export function createAiSettingsController({ showToast }) {
                       })
                     : null
                 ]),
-                credRes
-                  ? el('span', { className: 'body-muted mono', text: `${credRes.ok ? 'OK' : 'FAIL'} · ${credRes.status} · ${credRes.latencyMs}ms` })
-                  : null
+                credRes ? renderTestResultBox(credRes, { compact: true }) : null
               ]);
             })
           )

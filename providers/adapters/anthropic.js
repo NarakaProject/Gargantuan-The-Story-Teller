@@ -6,13 +6,14 @@ import {
   readBoundedUtf8Stream
 } from '../contract.js';
 import { buildAnthropicMessagesUrl, buildAnthropicModelsUrl } from '../endpoint-validator.js';
+import { createSafeFetch } from '../safe-http.js';
 
 /**
- * Native Anthropic Messages API Adapter (M4.1 + M4.2).
+ * Native Anthropic Messages API Adapter (M4.1 + M4.2 + M4.2.1).
  *
  * Powers:
  * - `anthropic` official preset (fixed origin: https://api.anthropic.com)
- * - `anthropic_compatible` custom HTTPS Messages-API gateway (SSRF-guarded, no /v1/v1 duplication)
+ * - `anthropic_compatible` custom HTTPS Messages-API gateway (DNS-pinned, SSRF-guarded, no /v1/v1 duplication)
  *
  * Contract: POST /v1/messages with `x-api-key` + `anthropic-version: 2023-06-01` headers.
  * Redirects rejected (`redirect: 'error'`).
@@ -20,6 +21,15 @@ import { buildAnthropicMessagesUrl, buildAnthropicModelsUrl } from '../endpoint-
 
 const OFFICIAL_ANTHROPIC_BASE = 'https://api.anthropic.com';
 const ANTHROPIC_VERSION = '2023-06-01';
+const PASSTHROUGH_ERROR_CODES = new Set([
+  'INVALID_ENDPOINT_URL',
+  'BLOCKED_ENDPOINT_HOST',
+  'BLOCKED_ENDPOINT_ADDRESS',
+  'ENDPOINT_DNS_FAILED',
+  'LAN_OPT_IN_REQUIRED',
+  'INVALID_PROVIDER_RESPONSE',
+  'REQUEST_CANCELLED'
+]);
 
 export const ANTHROPIC_SEED_MODELS = Object.freeze([
   { id: 'claude-3-5-sonnet-20241022', displayName: 'Claude 3.5 Sonnet', source: 'seed' },
@@ -33,7 +43,8 @@ export function createAnthropicAdapter({
   fixedBaseUrl = OFFICIAL_ANTHROPIC_BASE,
   endpointScope = 'official',
   seedModels = fixedBaseUrl === OFFICIAL_ANTHROPIC_BASE ? ANTHROPIC_SEED_MODELS : [],
-  fetchImpl = globalThis.fetch
+  fetchImpl = null,
+  dnsLookup = undefined
 } = {}) {
   const resolveBaseUrl = (runtimeConfig = {}) => {
     if (fixedBaseUrl) return fixedBaseUrl;
@@ -48,6 +59,17 @@ export function createAnthropicAdapter({
     endpointScope: endpointScope === 'official' ? 'public_custom' : endpointScope,
     allowLan: Boolean(runtimeConfig.allowLan)
   });
+
+  const getTransportFetch = (runtimeConfig = {}) => {
+    if (fetchImpl) return fetchImpl;
+    if (endpointScope !== 'official') {
+      return createSafeFetch({
+        ...urlOptions(runtimeConfig),
+        ...(dnsLookup ? { dnsLookup } : {})
+      });
+    }
+    return globalThis.fetch;
+  };
 
   return {
     providerId,
@@ -73,10 +95,11 @@ export function createAnthropicAdapter({
       const url = fixedBaseUrl
         ? `${fixedBaseUrl}/v1/models`
         : buildAnthropicModelsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
 
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'GET',
           headers: {
             'x-api-key': apiKey,
@@ -87,6 +110,9 @@ export function createAnthropicAdapter({
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} model discovery was cancelled or timed out.`);
         }
@@ -131,6 +157,7 @@ export function createAnthropicAdapter({
       const url = fixedBaseUrl
         ? `${fixedBaseUrl}/v1/messages`
         : buildAnthropicMessagesUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
       const startedAt = Date.now();
       const body = JSON.stringify({
         model: modelId,
@@ -142,7 +169,7 @@ export function createAnthropicAdapter({
 
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'POST',
           headers: {
             'x-api-key': apiKey,
@@ -155,6 +182,9 @@ export function createAnthropicAdapter({
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
         }
@@ -214,26 +244,115 @@ export function createAnthropicAdapter({
         const modelFound = !modelId || models.length === 0 || models.some((m) => m.id === modelId);
         return {
           ok: modelFound,
+          verified: modelFound,
           status: modelFound ? 'ready' : 'model_unavailable',
+          endpointReachable: true,
+          authVerified: true,
+          discoverySupported: true,
+          modelAvailable: modelFound,
+          generationVerified: false,
           latencyMs: Date.now() - startedAt,
           modelCount: models.length,
           errorCode: modelFound ? null : 'MODEL_UNSUPPORTED'
         };
       } catch (error) {
+        const code = error.code || 'PROVIDER_UNAVAILABLE';
+        const latencyMs = Date.now() - startedAt;
+
+        if (code === 'DISCOVERY_UNSUPPORTED') {
+          // Honest semantics: endpoint answered (404/405/501), so do NOT report a definitive
+          // connectivity failure — and do NOT claim auth/generation are verified without probing.
+          return {
+            ok: false,
+            verified: false,
+            status: 'discovery_unsupported',
+            endpointReachable: true,
+            authVerified: false,
+            discoverySupported: false,
+            modelAvailable: null,
+            generationVerified: false,
+            latencyMs,
+            errorCode: 'DISCOVERY_UNSUPPORTED'
+          };
+        }
+
+        if (code === 'INVALID_CREDENTIAL') {
+          return {
+            ok: false,
+            verified: false,
+            status: 'auth_failed',
+            endpointReachable: true,
+            authVerified: false,
+            discoverySupported: null,
+            modelAvailable: null,
+            generationVerified: false,
+            latencyMs,
+            errorCode: code
+          };
+        }
+
+        if (code === 'PROVIDER_RATE_LIMITED') {
+          return {
+            ok: false,
+            verified: false,
+            status: 'rate_limited',
+            endpointReachable: true,
+            authVerified: null,
+            discoverySupported: null,
+            modelAvailable: null,
+            generationVerified: false,
+            latencyMs,
+            errorCode: code
+          };
+        }
+
+        if (code === 'ENDPOINT_UNREACHABLE' || code === 'PROVIDER_UNAVAILABLE') {
+          return {
+            ok: false,
+            verified: false,
+            status: 'unreachable',
+            endpointReachable: false,
+            authVerified: false,
+            discoverySupported: null,
+            modelAvailable: null,
+            generationVerified: false,
+            latencyMs,
+            errorCode: code
+          };
+        }
+
+        if (
+          code === 'INVALID_ENDPOINT_URL' ||
+          code === 'BLOCKED_ENDPOINT_HOST' ||
+          code === 'BLOCKED_ENDPOINT_ADDRESS' ||
+          code === 'ENDPOINT_DNS_FAILED' ||
+          code === 'LAN_OPT_IN_REQUIRED'
+        ) {
+          return {
+            ok: false,
+            verified: false,
+            status: 'invalid_endpoint',
+            endpointReachable: false,
+            authVerified: false,
+            discoverySupported: null,
+            modelAvailable: null,
+            generationVerified: false,
+            latencyMs,
+            errorCode: code
+          };
+        }
+
         return {
           ok: false,
-          status:
-            error.code === 'DISCOVERY_UNSUPPORTED'
-              ? 'discovery_unsupported'
-              : error.code === 'INVALID_CREDENTIAL'
-                ? 'invalid_credential'
-                : error.code === 'PROVIDER_RATE_LIMITED'
-                  ? 'rate_limited'
-                  : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'LAN_OPT_IN_REQUIRED'
-                    ? 'invalid_endpoint'
-                    : 'unavailable',
-          latencyMs: Date.now() - startedAt,
-          errorCode: error.code || 'PROVIDER_UNAVAILABLE'
+          verified: false,
+          status: 'unavailable',
+          endpointReachable: null,
+          authVerified: false,
+          discoverySupported: null,
+          modelAvailable: null,
+          generationVerified: false,
+          latencyMs,
+          errorCode: code
         };
       }
     }

@@ -6,6 +6,17 @@ import {
   readBoundedUtf8Stream
 } from '../contract.js';
 import { buildOllamaChatUrl, buildOllamaTagsUrl } from '../endpoint-validator.js';
+import { createSafeFetch } from '../safe-http.js';
+
+const PASSTHROUGH_ERROR_CODES = new Set([
+  'INVALID_ENDPOINT_URL',
+  'BLOCKED_ENDPOINT_HOST',
+  'BLOCKED_ENDPOINT_ADDRESS',
+  'ENDPOINT_DNS_FAILED',
+  'LAN_OPT_IN_REQUIRED',
+  'INVALID_PROVIDER_RESPONSE',
+  'REQUEST_CANCELLED'
+]);
 
 /**
  * First-class Local Ollama Native API Adapter (M4.2).
@@ -31,7 +42,8 @@ function buildHeaders(apiKey, extra = {}) {
 export function createOllamaAdapter({
   providerId = 'ollama',
   displayName = 'Ollama (Local)',
-  fetchImpl = globalThis.fetch
+  fetchImpl = null,
+  dnsLookup = undefined
 } = {}) {
   const resolveBaseUrl = (runtimeConfig = {}) => {
     const raw = runtimeConfig.baseUrl;
@@ -39,6 +51,15 @@ export function createOllamaAdapter({
       throw makeProviderError(400, 'INVALID_ENDPOINT_URL', `Base URL is not configured for "${providerId}".`);
     }
     return raw;
+  };
+
+  const getTransportFetch = (runtimeConfig = {}) => {
+    if (fetchImpl) return fetchImpl;
+    return createSafeFetch({
+      endpointScope: 'local',
+      allowLan: Boolean(runtimeConfig.allowLan),
+      ...(dnsLookup ? { dnsLookup } : {})
+    });
   };
 
   return {
@@ -66,16 +87,20 @@ export function createOllamaAdapter({
         endpointScope: 'local',
         allowLan: Boolean(runtimeConfig.allowLan)
       });
+      const doFetch = getTransportFetch(runtimeConfig);
 
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'GET',
           headers: buildHeaders(apiKey),
           redirect: 'error',
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} model discovery was cancelled or timed out.`);
         }
@@ -123,6 +148,7 @@ export function createOllamaAdapter({
         endpointScope: 'local',
         allowLan: Boolean(runtimeConfig.allowLan)
       });
+      const doFetch = getTransportFetch(runtimeConfig);
       const startedAt = Date.now();
 
       const body = JSON.stringify({
@@ -140,7 +166,7 @@ export function createOllamaAdapter({
 
       let res;
       try {
-        res = await fetchImpl(url, {
+        res = await doFetch(url, {
           method: 'POST',
           headers: buildHeaders(apiKey, { 'Content-Type': 'application/json' }),
           body,
@@ -148,6 +174,9 @@ export function createOllamaAdapter({
           signal
         });
       } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
         }
@@ -210,7 +239,7 @@ export function createOllamaAdapter({
           status:
             error.code === 'ENDPOINT_UNREACHABLE'
               ? 'unreachable'
-              : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'LAN_OPT_IN_REQUIRED'
+              : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'BLOCKED_ENDPOINT_ADDRESS' || error.code === 'ENDPOINT_DNS_FAILED' || error.code === 'LAN_OPT_IN_REQUIRED'
                 ? 'invalid_endpoint'
                 : error.code === 'INVALID_CREDENTIAL'
                   ? 'invalid_credential'
