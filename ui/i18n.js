@@ -85,7 +85,19 @@ export const I18N = {
     fetchingModels: 'Loading...',
     noModelsFound: 'No models returned.',
     active: 'Active',
-    localProvider: 'Local'
+    localProvider: 'Local',
+    home: 'Home',
+    rename: 'Rename',
+    renameStoryPrompt: 'Rename story:',
+    storyRenamed: 'Story renamed.',
+    recentStories: 'Recent Stories',
+    yourWorlds: 'Your Worlds',
+    editWorldFull: 'Edit World',
+    loreSummaryHeading: 'Lore Notes',
+    activeLoreCompressed: 'Compressed lore active',
+    activeLoreFull: 'Full lore active',
+    storiesLabel: 'Stories',
+    noLoreYet: 'No lore notes added yet.'
   },
   id: {
     subtitle: 'The Story Teller',
@@ -173,6 +185,18 @@ export const I18N = {
     fetchingModels: 'Memuat...',
     noModelsFound: 'Tidak ada model ditemukan.',
     active: 'Aktif',
-    localProvider: 'Lokal'
+    localProvider: 'Lokal',
+    home: 'Beranda',
+    rename: 'Ganti nama',
+    renameStoryPrompt: 'Ganti nama cerita:',
+    storyRenamed: 'Nama cerita diperbarui.',
+    recentStories: 'Cerita Terbaru',
+    yourWorlds: 'Dunia Kamu',
+    editWorldFull: 'Ubah Dunia',
+    loreSummaryHeading: 'Catatan Lore',
+    activeLoreCompressed: 'Lore padat aktif',
+    activeLoreFull: 'Lore penuh aktif',
+    storiesLabel: 'Cerita',
+    noLoreYet: 'Belum ada catatan lore.'
   }
 };

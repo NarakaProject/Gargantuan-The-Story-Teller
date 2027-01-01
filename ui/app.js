@@ -13,6 +13,7 @@ const state = {
   worlds: [],
   sessions: [],
   activeSession: null,
+  selectedWorldId: null,
   editingWorldId: null,
   worldDocsDraft: [],
   worldDocIdx: 0,
@@ -327,6 +328,7 @@ function applyThemeAndLang() {
   $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
   $('ai-status-dot').className = isAiReady() ? 'dot ready' : 'dot';
   $('model-pill-btn')?.setAttribute('title', t('switchModel'));
+  $('brand-home-btn')?.setAttribute('title', t('home'));
   updateModelPill();
 }
 
@@ -356,6 +358,63 @@ function openSidebar() {
   }
 }
 
+function goHome() {
+  state.activeSession = null;
+  state.selectedWorldId = null;
+  state.editingMsgId = null;
+  closeMobileSidebar();
+  renderSidebar();
+  renderMain();
+}
+
+function selectWorld(worldId) {
+  state.activeSession = null;
+  state.selectedWorldId = worldId;
+  state.editingMsgId = null;
+  closeMobileSidebar();
+  renderSidebar();
+  renderMain();
+}
+
+async function handleRenameStory(session) {
+  const nextTitle = window.prompt(t('renameStoryPrompt'), session.title);
+  if (nextTitle === null) return;
+  const trimmed = nextTitle.trim();
+  if (!trimmed || trimmed === session.title) return;
+  try {
+    const res = await api(`/api/sessions/${session.id}`, 'PUT', { title: trimmed });
+    const idx = state.sessions.findIndex((s) => s.id === session.id);
+    if (idx >= 0) {
+      state.sessions[idx] = { ...state.sessions[idx], title: res.session.title, updatedAt: res.session.updatedAt };
+    }
+    if (state.activeSession?.id === session.id) {
+      state.activeSession = res.session;
+    }
+    toast(t('storyRenamed'));
+    renderSidebar();
+    renderMain();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function handleDeleteStoryFromSidebar(session) {
+  if (!window.confirm(t('confirmDeleteStory'))) return;
+  try {
+    await api(`/api/sessions/${session.id}`, 'DELETE');
+    state.sessions = state.sessions.filter((s) => s.id !== session.id);
+    if (state.activeSession?.id === session.id) {
+      state.activeSession = null;
+      state.selectedWorldId = session.worldId || null;
+    }
+    toast(t('storyDeleted'));
+    renderSidebar();
+    renderMain();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function renderSidebar() {
   const container = $('worlds-list');
   container.replaceChildren();
@@ -369,10 +428,11 @@ function renderSidebar() {
 
     const titleBtn = document.createElement('button');
     titleBtn.type = 'button';
-    titleBtn.className = 'world-title';
+    const isWorldSelected = !state.activeSession && state.selectedWorldId === world.id;
+    titleBtn.className = isWorldSelected ? 'world-title active' : 'world-title';
     titleBtn.textContent = world.title;
     titleBtn.title = world.title;
-    titleBtn.addEventListener('click', () => openWorldModal(world));
+    titleBtn.addEventListener('click', () => selectWorld(world.id));
 
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
@@ -392,17 +452,287 @@ function renderSidebar() {
       group.appendChild(hint);
     } else {
       for (const s of worldSessions) {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = state.activeSession?.id === s.id ? 'story-item active' : 'story-item';
-        item.textContent = s.title;
-        item.addEventListener('click', () => loadSession(s.id));
-        group.appendChild(item);
+        const row = document.createElement('div');
+        row.className = state.activeSession?.id === s.id ? 'story-row active' : 'story-row';
+
+        const itemBtn = document.createElement('button');
+        itemBtn.type = 'button';
+        itemBtn.className = 'story-item-btn';
+        itemBtn.textContent = s.title;
+        itemBtn.title = s.title;
+        itemBtn.addEventListener('click', () => loadSession(s.id));
+
+        const actions = document.createElement('div');
+        actions.className = 'story-row-actions';
+
+        const renBtn = document.createElement('button');
+        renBtn.type = 'button';
+        renBtn.className = 'story-row-action';
+        renBtn.title = t('rename');
+        renBtn.setAttribute('aria-label', `${t('rename')}: ${s.title}`);
+        renBtn.appendChild(makeIcon(ICONS.edit));
+        renBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleRenameStory(s);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'story-row-action danger';
+        delBtn.title = t('delete');
+        delBtn.setAttribute('aria-label', `${t('delete')}: ${s.title}`);
+        delBtn.appendChild(makeIcon(ICONS.undo));
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleDeleteStoryFromSidebar(s);
+        });
+
+        actions.append(renBtn, delBtn);
+        row.append(itemBtn, actions);
+        group.appendChild(row);
       }
     }
 
     container.appendChild(group);
   }
+}
+
+function renderHomeView(chat) {
+  $('topbar-world').textContent = '';
+  $('topbar-title').textContent = 'Gargantuan';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'overview-container';
+
+  const header = document.createElement('div');
+  header.className = 'overview-header';
+  const h2 = document.createElement('h2');
+  h2.textContent = t('welcomeTitle');
+  const p = document.createElement('p');
+  p.textContent = t('welcomeDesc');
+  header.append(h2, p);
+
+  if (!isAiReady()) {
+    const warn = document.createElement('p');
+    warn.textContent = t('welcomeNoAi');
+    header.appendChild(warn);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'overview-actions';
+  if (state.worlds.length > 0) {
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn btn-primary';
+    startBtn.textContent = t('newStoryBtn');
+    startBtn.addEventListener('click', () => openNewStoryModal(state.worlds[0].id));
+    actions.appendChild(startBtn);
+  }
+  const worldBtn = document.createElement('button');
+  worldBtn.type = 'button';
+  worldBtn.className = state.worlds.length > 0 ? 'btn' : 'btn btn-primary';
+  worldBtn.textContent = t('newWorld');
+  worldBtn.addEventListener('click', () => openWorldModal(null));
+  actions.appendChild(worldBtn);
+
+  if (!isAiReady()) {
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'btn btn-ghost';
+    aiBtn.textContent = t('aiSettings');
+    aiBtn.addEventListener('click', openAiModal);
+    actions.appendChild(aiBtn);
+  }
+  header.appendChild(actions);
+  wrap.appendChild(header);
+
+  if (state.worlds.length > 0) {
+    const wSec = document.createElement('div');
+    wSec.className = 'overview-section';
+    const wTitle = document.createElement('h3');
+    wTitle.className = 'overview-section-title';
+    wTitle.textContent = t('yourWorlds');
+    const wGrid = document.createElement('div');
+    wGrid.className = 'overview-grid';
+    for (const w of state.worlds) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'overview-card';
+      const ct = document.createElement('span');
+      ct.className = 'overview-card-title';
+      ct.textContent = w.title;
+      const count = state.sessions.filter((s) => s.worldId === w.id).length;
+      const cm = document.createElement('span');
+      cm.className = 'overview-meta';
+      cm.textContent = `${count} ${t('storiesLabel').toLowerCase()}`;
+      const cs = document.createElement('span');
+      cs.className = 'overview-card-sub';
+      const firstDoc = Array.isArray(w.docs) && w.docs[0]?.content ? w.docs[0].content : (w.lore || '');
+      cs.textContent = firstDoc.trim().slice(0, 140) || t('noLoreYet');
+      card.append(ct, cs, cm);
+      card.addEventListener('click', () => selectWorld(w.id));
+      wGrid.appendChild(card);
+    }
+    wSec.append(wTitle, wGrid);
+    wrap.appendChild(wSec);
+  }
+
+  if (state.sessions.length > 0) {
+    const sSec = document.createElement('div');
+    sSec.className = 'overview-section';
+    const sTitle = document.createElement('h3');
+    sTitle.className = 'overview-section-title';
+    sTitle.textContent = t('recentStories');
+    const sGrid = document.createElement('div');
+    sGrid.className = 'overview-grid';
+    const recent = [...state.sessions]
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .slice(0, 6);
+    for (const s of recent) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'overview-card';
+      const w = state.worlds.find((x) => x.id === s.worldId);
+      const ct = document.createElement('span');
+      ct.className = 'overview-card-title';
+      ct.textContent = s.title;
+      const cm = document.createElement('span');
+      cm.className = 'overview-meta';
+      cm.textContent = w?.title || '';
+      card.append(ct, cm);
+      card.addEventListener('click', () => loadSession(s.id));
+      sGrid.appendChild(card);
+    }
+    sSec.append(sTitle, sGrid);
+    wrap.appendChild(sSec);
+  }
+
+  chat.replaceChildren(wrap);
+}
+
+function renderWorldOverview(chat, world) {
+  $('topbar-world').textContent = t('yourWorlds');
+  $('topbar-title').textContent = world.title;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'overview-container';
+
+  const header = document.createElement('div');
+  header.className = 'overview-header';
+  const row = document.createElement('div');
+  row.className = 'overview-header-row';
+  const h2 = document.createElement('h2');
+  h2.textContent = world.title;
+  const actions = document.createElement('div');
+  actions.className = 'overview-actions';
+  const newStoryBtn = document.createElement('button');
+  newStoryBtn.type = 'button';
+  newStoryBtn.className = 'btn btn-primary';
+  newStoryBtn.textContent = t('newStoryBtn');
+  newStoryBtn.addEventListener('click', () => openNewStoryModal(world.id));
+  const editWorldBtn = document.createElement('button');
+  editWorldBtn.type = 'button';
+  editWorldBtn.className = 'btn';
+  editWorldBtn.textContent = t('editWorldFull');
+  editWorldBtn.addEventListener('click', () => openWorldModal(world));
+  actions.append(newStoryBtn, editWorldBtn);
+  row.append(h2, actions);
+  header.appendChild(row);
+  wrap.appendChild(header);
+
+  // Lore preview
+  const docs = Array.isArray(world.docs) && world.docs.length > 0
+    ? world.docs
+    : (world.lore ? [{ title: 'World-Building Bible', content: world.lore }] : []);
+  const loreSec = document.createElement('div');
+  loreSec.className = 'overview-section';
+  const loreTitle = document.createElement('h3');
+  loreTitle.className = 'overview-section-title';
+  loreTitle.textContent = t('loreSummaryHeading');
+  const loreBox = document.createElement('div');
+  loreBox.className = 'lore-preview-box';
+  const modeMeta = document.createElement('div');
+  modeMeta.className = 'overview-meta';
+  const usingCompressed = world.loreMode === 'compressed' && world.compressedLore?.trim();
+  const docNames = docs.map((d) => d.title?.trim()).filter(Boolean).join(' · ');
+  modeMeta.textContent = [
+    usingCompressed ? t('activeLoreCompressed') : t('activeLoreFull'),
+    docNames
+  ].filter(Boolean).join(' — ');
+  const snippet = document.createElement('p');
+  snippet.className = 'lore-preview-snippet';
+  const previewSource = usingCompressed
+    ? world.compressedLore
+    : docs.map((d) => d.content || '').join('\n\n');
+  snippet.textContent = previewSource.trim() || t('noLoreYet');
+  loreBox.append(modeMeta, snippet);
+  loreSec.append(loreTitle, loreBox);
+  wrap.appendChild(loreSec);
+
+  // Quick Start presets
+  const presets = Array.isArray(world.presets) ? world.presets : [];
+  if (presets.length > 0) {
+    const pSec = document.createElement('div');
+    pSec.className = 'overview-section';
+    const pTitle = document.createElement('h3');
+    pTitle.className = 'overview-section-title';
+    pTitle.textContent = t('quickStarts');
+    const grid = document.createElement('div');
+    grid.className = 'overview-grid';
+    for (const preset of presets) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'overview-card';
+      const ct = document.createElement('span');
+      ct.className = 'overview-card-title';
+      ct.textContent = preset.title;
+      const cs = document.createElement('span');
+      cs.className = 'overview-card-sub';
+      cs.textContent = preset.premise || preset.characterName || '';
+      card.append(ct, cs);
+      card.addEventListener('click', () => startSessionFromPreset(world.id, preset));
+      grid.appendChild(card);
+    }
+    pSec.append(pTitle, grid);
+    wrap.appendChild(pSec);
+  }
+
+  // Existing stories in this world
+  const worldSessions = state.sessions.filter((s) => s.worldId === world.id);
+  const sSec = document.createElement('div');
+  sSec.className = 'overview-section';
+  const sTitle = document.createElement('h3');
+  sTitle.className = 'overview-section-title';
+  sTitle.textContent = t('storiesLabel');
+  sSec.appendChild(sTitle);
+  if (worldSessions.length === 0) {
+    const emptyP = document.createElement('div');
+    emptyP.className = 'overview-meta';
+    emptyP.textContent = t('noStories');
+    sSec.appendChild(emptyP);
+  } else {
+    const sGrid = document.createElement('div');
+    sGrid.className = 'overview-grid';
+    for (const s of worldSessions) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'overview-card';
+      const ct = document.createElement('span');
+      ct.className = 'overview-card-title';
+      ct.textContent = s.title;
+      const cm = document.createElement('span');
+      cm.className = 'overview-meta';
+      cm.textContent = s.characterName || '';
+      card.append(ct);
+      if (s.characterName) card.appendChild(cm);
+      card.addEventListener('click', () => loadSession(s.id));
+      sGrid.appendChild(card);
+    }
+    sSec.appendChild(sGrid);
+  }
+  wrap.appendChild(sSec);
+
+  chat.replaceChildren(wrap);
 }
 
 function renderMain() {
@@ -422,52 +752,15 @@ function renderMain() {
   updateModelPill();
 
   if (!session) {
-    $('topbar-world').textContent = '';
-    $('topbar-title').textContent = 'Gargantuan';
-    const welcome = document.createElement('div');
-    welcome.className = 'welcome';
-
-    const h2 = document.createElement('h2');
-    h2.textContent = t('welcomeTitle');
-    const p = document.createElement('p');
-    p.textContent = t('welcomeDesc');
-    welcome.append(h2, p);
-
-    if (!isAiReady()) {
-      const warn = document.createElement('p');
-      warn.textContent = t('welcomeNoAi');
-      welcome.appendChild(warn);
+    if (state.selectedWorldId) {
+      const selectedWorld = state.worlds.find((w) => w.id === state.selectedWorldId);
+      if (selectedWorld) {
+        renderWorldOverview(chat, selectedWorld);
+        return;
+      }
+      state.selectedWorldId = null;
     }
-
-    const actions = document.createElement('div');
-    actions.className = 'welcome-actions';
-
-    if (state.worlds.length > 0) {
-      const startBtn = document.createElement('button');
-      startBtn.type = 'button';
-      startBtn.className = 'btn btn-primary';
-      startBtn.textContent = t('newStoryBtn');
-      startBtn.addEventListener('click', () => openNewStoryModal(state.worlds[0].id));
-      actions.appendChild(startBtn);
-    }
-    const worldBtn = document.createElement('button');
-    worldBtn.type = 'button';
-    worldBtn.className = state.worlds.length > 0 ? 'btn' : 'btn btn-primary';
-    worldBtn.textContent = t('newWorld');
-    worldBtn.addEventListener('click', () => openWorldModal(null));
-    actions.appendChild(worldBtn);
-
-    if (!isAiReady()) {
-      const aiBtn = document.createElement('button');
-      aiBtn.type = 'button';
-      aiBtn.className = 'btn btn-ghost';
-      aiBtn.textContent = t('aiSettings');
-      aiBtn.addEventListener('click', openAiModal);
-      actions.appendChild(aiBtn);
-    }
-
-    welcome.appendChild(actions);
-    chat.replaceChildren(welcome);
+    renderHomeView(chat);
     return;
   }
 
@@ -655,6 +948,7 @@ async function loadSession(id) {
   try {
     const res = await api(`/api/sessions/${id}`);
     state.activeSession = res.session;
+    state.selectedWorldId = res.session.worldId;
     state.editingMsgId = null;
     closeMobileSidebar();
     renderSidebar();
@@ -930,6 +1224,27 @@ function openWorldModal(world) {
 
 async function startSessionFromPreset(worldId, preset) {
   try {
+    const active = state.activeSession;
+    const isReusableEmpty = active
+      && active.messages.length === 0
+      && active.worldId === worldId
+      && active.title === preset.title;
+
+    if (isReusableEmpty) {
+      const updated = await api(`/api/sessions/${active.id}`, 'PUT', {
+        characterName: preset.characterName || '',
+        premise: preset.premise || ''
+      });
+      $('story-modal')?.close();
+      state.activeSession = updated.session;
+      state.selectedWorldId = worldId;
+      closeMobileSidebar();
+      renderSidebar();
+      renderMain();
+      $('composer-input').focus();
+      return;
+    }
+
     const res = await api('/api/sessions', 'POST', {
       worldId,
       title: preset.title,
@@ -938,6 +1253,7 @@ async function startSessionFromPreset(worldId, preset) {
     });
     $('story-modal')?.close();
     state.activeSession = res.session;
+    state.selectedWorldId = worldId;
     closeMobileSidebar();
     await refreshAll();
     $('composer-input').focus();
@@ -1060,6 +1376,7 @@ document.querySelectorAll('[data-close]').forEach((btn) => {
   btn.addEventListener('click', () => $(btn.dataset.close)?.close());
 });
 
+$('brand-home-btn').addEventListener('click', goHome);
 $('open-sidebar-btn').addEventListener('click', openSidebar);
 $('close-sidebar-btn').addEventListener('click', closeSidebar);
 $('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
@@ -1192,6 +1509,7 @@ $('delete-world-btn').addEventListener('click', async () => {
   try {
     await api(`/api/worlds/${state.editingWorldId}`, 'DELETE');
     if (state.activeSession?.worldId === state.editingWorldId) state.activeSession = null;
+    if (state.selectedWorldId === state.editingWorldId) state.selectedWorldId = null;
     $('world-modal').close();
     toast(t('worldDeleted'));
     await refreshAll();
@@ -1210,6 +1528,7 @@ $('story-form').addEventListener('submit', async (e) => {
     });
     $('story-modal').close();
     state.activeSession = res.session;
+    state.selectedWorldId = state.newStoryWorldId;
     closeMobileSidebar();
     await refreshAll();
     $('composer-input').focus();
