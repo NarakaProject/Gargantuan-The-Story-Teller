@@ -29,10 +29,24 @@ function t(key) {
   return I18N[lang][key] || I18N.en[key] || key;
 }
 
+function cleanErrorText(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Request failed.';
+  if (s.startsWith('{')) {
+    try {
+      const j = JSON.parse(s);
+      if (typeof j?.error?.message === 'string') return j.error.message;
+      if (typeof j?.error === 'string') return j.error;
+      if (typeof j?.message === 'string') return j.message;
+    } catch { /* fall through */ }
+  }
+  return s;
+}
+
 function toast(msg, isError = false) {
   const el = document.createElement('div');
   el.className = isError ? 'toast error' : 'toast';
-  el.textContent = msg;
+  el.textContent = isError ? cleanErrorText(msg) : msg;
   $('toasts').appendChild(el);
   setTimeout(() => el.remove(), 3400);
 }
@@ -54,7 +68,10 @@ function isAiReady() {
   const p = state.settings.providers?.[state.settings.activeProvider];
   if (!p?.model?.trim()) return false;
   if (state.settings.activeProvider === 'local') return true;
-  return p.keysText.split(/\r?\n/).some((line) => line.trim() && !line.trim().startsWith('#'));
+  return p.keysText.split(/\r?\n/).some((line) => {
+    const s = line.trim();
+    return s && !s.startsWith('#') && !/[|:=,]$/.test(s);
+  });
 }
 
 function applyThemeAndLang() {
@@ -683,7 +700,7 @@ $('fetch-models-btn').addEventListener('click', async () => {
     status.textContent = `${res.models.length} models`;
   } catch (err) {
     status.className = 'test-status err';
-    status.textContent = err.message;
+    status.textContent = cleanErrorText(err.message);
   }
 });
 
@@ -705,7 +722,7 @@ $('test-ai-btn').addEventListener('click', async () => {
     status.textContent = `${t('testOk')} (${res.model})`;
   } catch (err) {
     status.className = 'test-status err';
-    status.textContent = err.message;
+    status.textContent = cleanErrorText(err.message);
   }
 });
 
