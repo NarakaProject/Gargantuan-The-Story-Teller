@@ -1,0 +1,25 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.enc.json
+
+# Runtime local-first data (narratives, sessions, vault, logs, exports)
+data/
+logs/
+exports/
+*.jsonl
+*.bak
+*.tmp
+
+# Node & OS metadata
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Coverage & test artifacts
+coverage/
+.nyc_output/
