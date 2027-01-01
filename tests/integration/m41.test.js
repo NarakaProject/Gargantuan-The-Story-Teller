@@ -73,7 +73,7 @@ describe('M4.1 — Credential Pool, Rotation, Cooldowns, Migration & Batch HTTP 
 
     const store = new ProviderConfigStore(layout);
     const m1 = await store.load();
-    assert.equal(m1.schemaVersion, '1.1.0');
+    assert.equal(m1.schemaVersion, '1.2.0');
     assert.equal(m1.activeProviderId, 'gemini');
     assert.equal(m1.providers.groq.activeCredentialId, 'cred_oldgroq1234');
     assert.equal(m1.providers.groq.selectionMode, 'manual');

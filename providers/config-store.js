@@ -1,23 +1,28 @@
 import { readJson, writeJsonAtomic } from '../storage/atomic.js';
 import { ensureDir, resolveInside } from '../storage/paths.js';
 import { isValidModelId, makeProviderError } from './contract.js';
-import { normalizeOpenAiCompatibleBaseUrl } from './endpoint-validator.js';
+import {
+  normalizeAnthropicBaseUrl,
+  normalizeOllamaBaseUrl,
+  normalizeOpenAiCompatibleBaseUrl
+} from './endpoint-validator.js';
 import { getProviderAdapter, listProviderAdapters } from './registry.js';
 
 /**
- * Non-secret Provider Configuration & Credential Pool Metadata Store (M4.1).
+ * Non-secret Provider Configuration & Credential Pool Metadata Store (M4.2).
  *
- * Schema v1.1.0 (backward-compatible deterministic migration from M4 v1.0.0):
+ * Schema v1.2.0 (backward-compatible deterministic idempotent migration from v1.0.0 / v1.1.0):
  * - Preserves existing `activeProviderId`, `modelId`, `temperature`, `maxOutputTokens`,
- *   and `activeCredentialId` (manual selection remains default on migrated configs).
- * - Adds per-provider `enabled`, `selectionMode` ('manual' | 'auto'), `poolCursor`,
- *   custom `displayName`/`baseUrl` (openai_compatible), optional `httpReferer`/`xTitle`
- *   (openrouter), and per-credential non-secret metadata (`credentialMeta`).
+ *   `activeCredentialId`, `selectionMode`, `poolCursor`, and `credentialMeta`.
+ * - Adds `anthropic_compatible` (custom HTTPS Messages API gateway), `ollama` (local native API),
+ *   and `local_openai_compatible` (local OpenAI-compatible server).
+ * - Adds `allowLan: false` default opt-in for local providers.
  * - Never persists plaintext API keys.
  */
 
 const VALID_CRED_ID_RE = /^cred_[a-zA-Z0-9_-]{6,64}$/;
 const VALID_HEALTH_STATES = new Set(['unknown', 'healthy', 'rate_limited', 'temporarily_unavailable', 'invalid']);
+export const PROVIDER_CONFIG_SCHEMA_VERSION = '1.2.0';
 
 const DEFAULT_PROVIDER_SETTINGS = {
   groq: { enabled: true, modelId: 'llama-3.3-70b-versatile', temperature: 0.7, maxOutputTokens: 1200 },
@@ -25,8 +30,25 @@ const DEFAULT_PROVIDER_SETTINGS = {
   openai: { enabled: false, modelId: 'gpt-4o-mini', temperature: 0.7, maxOutputTokens: 1200 },
   openrouter: { enabled: false, modelId: 'openai/gpt-4o-mini', temperature: 0.7, maxOutputTokens: 1200, httpReferer: '', xTitle: '' },
   anthropic: { enabled: false, modelId: 'claude-3-5-sonnet-20241022', temperature: 0.7, maxOutputTokens: 1200 },
-  openai_compatible: { enabled: false, displayName: 'Custom OpenAI-Compatible', baseUrl: '', modelId: '', temperature: 0.7, maxOutputTokens: 1200 }
+  openai_compatible: { enabled: false, displayName: 'Custom OpenAI-Compatible', baseUrl: '', modelId: '', temperature: 0.7, maxOutputTokens: 1200 },
+  anthropic_compatible: { enabled: false, displayName: 'Custom Anthropic Messages', baseUrl: '', modelId: '', temperature: 0.7, maxOutputTokens: 1200 },
+  ollama: { enabled: false, displayName: 'Ollama (Local)', baseUrl: 'http://localhost:11434', allowLan: false, modelId: '', temperature: 0.7, maxOutputTokens: 1200 },
+  local_openai_compatible: { enabled: false, displayName: 'Local OpenAI-Compatible', baseUrl: 'http://localhost:1234/v1', allowLan: false, modelId: '', temperature: 0.7, maxOutputTokens: 1200 }
 };
+
+function normalizeBaseUrlForAdapter(adapter, rawUrl, allowLan = false) {
+  const options = {
+    endpointScope: adapter.endpointScope === 'local' ? 'local' : 'public_custom',
+    allowLan: Boolean(allowLan)
+  };
+  if (adapter.protocol === 'anthropic_messages') {
+    return normalizeAnthropicBaseUrl(rawUrl, options);
+  }
+  if (adapter.protocol === 'ollama_native') {
+    return normalizeOllamaBaseUrl(rawUrl, options);
+  }
+  return normalizeOpenAiCompatibleBaseUrl(rawUrl, options);
+}
 
 function defaultCredMeta() {
   return {
@@ -85,7 +107,7 @@ export class ProviderConfigStore {
     const activeProviderId = validIds.has(raw?.activeProviderId) ? raw.activeProviderId : 'groq';
 
     const next = {
-      schemaVersion: '1.1.0',
+      schemaVersion: PROVIDER_CONFIG_SCHEMA_VERSION,
       activeProviderId,
       providers: {},
       credentialMeta: {},
@@ -120,11 +142,16 @@ export class ProviderConfigStore {
         maxOutputTokens: maxTok
       };
 
-      if (pid === 'openai_compatible') {
+      if (adapter.requiresBaseUrl) {
         entry.displayName = typeof src.displayName === 'string' && src.displayName.trim()
           ? src.displayName.trim().slice(0, 80)
           : def.displayName;
-        entry.baseUrl = typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '';
+        entry.baseUrl = typeof src.baseUrl === 'string' && src.baseUrl.trim() !== ''
+          ? src.baseUrl.trim()
+          : (src.baseUrl === '' ? '' : def.baseUrl);
+      }
+      if (adapter.endpointScope === 'local') {
+        entry.allowLan = typeof src.allowLan === 'boolean' ? src.allowLan : false;
       }
       if (pid === 'openrouter') {
         entry.httpReferer = typeof src.httpReferer === 'string' ? src.httpReferer.trim().slice(0, 256) : '';
@@ -148,8 +175,8 @@ export class ProviderConfigStore {
     await ensureDir(this.configDir, 0o700);
     const raw = await readJson(this.configFile, null);
     this.cache = this.normalize(raw || {});
-    // Persist initial file or idempotent 1.0.0 -> 1.1.0 migration without discarding user data
-    if (!raw || raw.schemaVersion !== '1.1.0') {
+    // Persist initial file or idempotent 1.0.0 / 1.1.0 -> 1.2.0 migration without discarding user data
+    if (!raw || raw.schemaVersion !== PROVIDER_CONFIG_SCHEMA_VERSION) {
       await writeJsonAtomic(this.configFile, this.cache, { mode: 0o600 });
     }
     return this.cache;
@@ -179,13 +206,14 @@ export class ProviderConfigStore {
   }
 
   async updateProviderConfig(providerId, patch) {
-    getProviderAdapter(providerId);
+    const adapter = getProviderAdapter(providerId);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
       throw makeProviderError(400, 'INVALID_INPUT', 'Provider config patch must be a JSON object.');
     }
     return this.withLock(async () => {
       const next = this.getSnapshot();
       const target = { ...next.providers[providerId] };
+      const def = DEFAULT_PROVIDER_SETTINGS[providerId];
 
       if (patch.enabled !== undefined) {
         if (typeof patch.enabled !== 'boolean') {
@@ -217,15 +245,24 @@ export class ProviderConfigStore {
         }
         target.maxOutputTokens = patch.maxOutputTokens;
       }
-      if (providerId === 'openai_compatible') {
+      if (adapter.endpointScope === 'local' && patch.allowLan !== undefined) {
+        if (typeof patch.allowLan !== 'boolean') {
+          throw makeProviderError(400, 'INVALID_INPUT', 'allowLan must be a boolean.');
+        }
+        target.allowLan = patch.allowLan;
+      }
+      if (adapter.requiresBaseUrl) {
         if (patch.displayName !== undefined) {
           target.displayName = typeof patch.displayName === 'string' && patch.displayName.trim()
             ? patch.displayName.trim().slice(0, 80)
-            : DEFAULT_PROVIDER_SETTINGS.openai_compatible.displayName;
+            : def.displayName;
         }
         if (patch.baseUrl !== undefined) {
           const clean = typeof patch.baseUrl === 'string' ? patch.baseUrl.trim() : '';
-          target.baseUrl = clean === '' ? '' : normalizeOpenAiCompatibleBaseUrl(clean);
+          target.baseUrl = clean === '' ? '' : normalizeBaseUrlForAdapter(adapter, clean, Boolean(target.allowLan));
+        } else if (adapter.endpointScope === 'local' && patch.allowLan === false && target.baseUrl) {
+          // Ensure disabling LAN opt-in cannot leave a private LAN baseUrl active
+          normalizeBaseUrlForAdapter(adapter, target.baseUrl, false);
         }
       }
       if (providerId === 'openrouter') {

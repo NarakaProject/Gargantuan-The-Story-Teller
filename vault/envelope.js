@@ -25,7 +25,10 @@ export const SUPPORTED_PROVIDERS = Object.freeze(new Set([
   'openai',
   'openrouter',
   'anthropic',
-  'openai_compatible'
+  'openai_compatible',
+  'anthropic_compatible',
+  'ollama',
+  'local_openai_compatible'
 ]));
 export const KDF_MAXMEM_BYTES = 320 * 1024 * 1024; // 320 MiB hard ceiling
 export const KDF_ESTIMATED_LIMIT_BYTES = 300 * 1024 * 1024; // Headroom below maxmem

@@ -5,16 +5,20 @@ import {
   normalizeHttpError,
   readBoundedUtf8Stream
 } from '../contract.js';
+import { buildAnthropicMessagesUrl, buildAnthropicModelsUrl } from '../endpoint-validator.js';
 
 /**
- * Native Anthropic Messages API Adapter (M4.1).
- * Fixed origin only: https://api.anthropic.com
- * Contract: POST /v1/messages with `x-api-key` + `anthropic-version` headers.
+ * Native Anthropic Messages API Adapter (M4.1 + M4.2).
+ *
+ * Powers:
+ * - `anthropic` official preset (fixed origin: https://api.anthropic.com)
+ * - `anthropic_compatible` custom HTTPS Messages-API gateway (SSRF-guarded, no /v1/v1 duplication)
+ *
+ * Contract: POST /v1/messages with `x-api-key` + `anthropic-version: 2023-06-01` headers.
  * Redirects rejected (`redirect: 'error'`).
  */
 
-const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
-const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models';
+const OFFICIAL_ANTHROPIC_BASE = 'https://api.anthropic.com';
 const ANTHROPIC_VERSION = '2023-06-01';
 
 export const ANTHROPIC_SEED_MODELS = Object.freeze([
@@ -23,12 +27,38 @@ export const ANTHROPIC_SEED_MODELS = Object.freeze([
   { id: 'claude-3-7-sonnet-20250219', displayName: 'Claude 3.7 Sonnet', source: 'seed' }
 ]);
 
-export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
+export function createAnthropicAdapter({
+  providerId = 'anthropic',
+  displayName = 'Anthropic',
+  fixedBaseUrl = OFFICIAL_ANTHROPIC_BASE,
+  endpointScope = 'official',
+  seedModels = fixedBaseUrl === OFFICIAL_ANTHROPIC_BASE ? ANTHROPIC_SEED_MODELS : [],
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const resolveBaseUrl = (runtimeConfig = {}) => {
+    if (fixedBaseUrl) return fixedBaseUrl;
+    const raw = runtimeConfig.baseUrl;
+    if (!raw || !raw.trim()) {
+      throw makeProviderError(400, 'INVALID_ENDPOINT_URL', `Base URL is not configured for "${providerId}".`);
+    }
+    return raw;
+  };
+
+  const urlOptions = (runtimeConfig = {}) => ({
+    endpointScope: endpointScope === 'official' ? 'public_custom' : endpointScope,
+    allowLan: Boolean(runtimeConfig.allowLan)
+  });
+
   return {
-    providerId: 'anthropic',
-    displayName: 'Anthropic',
-    adapterType: 'anthropic_native',
-    requiresBaseUrl: false,
+    providerId,
+    displayName,
+    adapterType: 'anthropic_messages',
+    category: endpointScope === 'local' ? 'local' : fixedBaseUrl === null ? 'custom' : 'official',
+    protocol: 'anthropic_messages',
+    endpointScope,
+    fixedBaseUrl,
+    requiresBaseUrl: fixedBaseUrl === null,
+    apiKeyOptional: false,
     capabilities: Object.freeze({
       structuredJson: false,
       systemRole: true,
@@ -37,57 +67,82 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
       streaming: false,
       modelDiscovery: true
     }),
-    seedModels: ANTHROPIC_SEED_MODELS,
+    seedModels: Object.freeze([...seedModels]),
 
-    async listModels({ apiKey, signal }) {
-      const res = await fetchImpl(ANTHROPIC_MODELS_URL, {
-        method: 'GET',
-        headers: {
-          'x-api-key': apiKey,
-          'anthropic-version': ANTHROPIC_VERSION,
-          Accept: 'application/json'
-        },
-        redirect: 'error',
-        signal
-      });
+    async listModels({ apiKey, signal, runtimeConfig = {} }) {
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/v1/models`
+        : buildAnthropicModelsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+
+      let res;
+      try {
+        res = await fetchImpl(url, {
+          method: 'GET',
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': ANTHROPIC_VERSION,
+            Accept: 'application/json'
+          },
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} model discovery was cancelled or timed out.`);
+        }
+        throw makeProviderError(503, 'ENDPOINT_UNREACHABLE', `Failed to reach ${displayName} endpoint.`, { retryable: true });
+      }
+
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel?.().catch(() => {});
+        throw makeProviderError(
+          res.status,
+          'DISCOVERY_UNSUPPORTED',
+          `${displayName} endpoint does not advertise GET /v1/models. Enter a model ID manually.`
+        );
+      }
+
       if (!res.ok) {
         await res.body?.cancel?.().catch(() => {});
-        throw normalizeHttpError(res.status, 'anthropic', res.headers?.get?.('retry-after'));
+        throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
       }
-      const raw = await readBoundedUtf8Stream(res, MAX_RESPONSE_BYTES, signal);
+      const raw = await readBoundedUtf8Stream(res, MAX_RESPONSE_BYTES * 2, signal);
       let parsed;
       try {
         parsed = JSON.parse(raw);
       } catch {
-        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', 'Anthropic model listing was not valid JSON.');
+        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', `${displayName} model listing was not valid JSON.`);
       }
       const list = Array.isArray(parsed?.data) ? parsed.data : [];
       return list
         .filter((m) => m && isValidModelId(m.id))
         .map((m) => ({
           id: m.id,
-          displayName: m.display_name || m.id,
+          displayName: typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : m.id,
           source: 'live'
         }))
         .sort((a, b) => a.id.localeCompare(b.id));
     },
 
-    async generate({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal }) {
+    async generate({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal, runtimeConfig = {} }) {
       if (!isValidModelId(modelId)) {
-        throw makeProviderError(400, 'MODEL_UNSUPPORTED', 'Invalid Anthropic model ID.');
+        throw makeProviderError(400, 'MODEL_UNSUPPORTED', `Invalid ${displayName} model ID.`);
       }
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/v1/messages`
+        : buildAnthropicMessagesUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
       const startedAt = Date.now();
       const body = JSON.stringify({
         model: modelId,
         max_tokens: maxOutputTokens,
-        temperature: Math.min(1, Math.max(0, temperature)), // Anthropic caps temperature at 1.0
+        temperature: Math.min(1, Math.max(0, temperature)), // Anthropic Messages API caps temperature at 1.0
         system: prompt.system,
         messages: [{ role: 'user', content: prompt.user }]
       });
 
       let res;
       try {
-        res = await fetchImpl(ANTHROPIC_MESSAGES_URL, {
+        res = await fetchImpl(url, {
           method: 'POST',
           headers: {
             'x-api-key': apiKey,
@@ -101,14 +156,14 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
         });
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') {
-          throw makeProviderError(499, 'REQUEST_CANCELLED', 'Anthropic request was cancelled or timed out.');
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
         }
-        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Failed to reach Anthropic API.', { retryable: true });
+        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', `Failed to reach ${displayName} API.`, { retryable: true });
       }
 
       if (!res.ok) {
         await res.body?.cancel?.().catch(() => {});
-        throw normalizeHttpError(res.status, 'anthropic', res.headers?.get?.('retry-after'));
+        throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
       }
 
       const rawBody = await readBoundedUtf8Stream(res, MAX_RESPONSE_BYTES, signal);
@@ -116,15 +171,15 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
       try {
         data = JSON.parse(rawBody);
       } catch {
-        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', 'Anthropic returned malformed JSON envelope.');
+        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', `${displayName} returned malformed JSON envelope.`);
       }
 
       const stopReason = String(data?.stop_reason || 'unknown').toLowerCase();
       if (stopReason === 'refusal') {
-        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', 'Anthropic refused to complete the request.');
+        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', `${displayName} refused to complete the request.`);
       }
       if (stopReason === 'max_tokens') {
-        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', 'Anthropic response was truncated due to max_tokens limit.');
+        throw makeProviderError(502, 'INVALID_PROVIDER_RESPONSE', `${displayName} response was truncated due to max_tokens limit.`);
       }
 
       const blocks = Array.isArray(data?.content) ? data.content : [];
@@ -138,7 +193,7 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
 
       return {
         requestId,
-        providerId: 'anthropic',
+        providerId,
         modelId,
         rawText: text,
         finishReason: stopReason,
@@ -152,10 +207,10 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
       };
     },
 
-    async healthCheck({ apiKey, modelId, signal }) {
+    async healthCheck({ apiKey, modelId, signal, runtimeConfig = {} }) {
       const startedAt = Date.now();
       try {
-        const models = await this.listModels({ apiKey, signal });
+        const models = await this.listModels({ apiKey, signal, runtimeConfig });
         const modelFound = !modelId || models.length === 0 || models.some((m) => m.id === modelId);
         return {
           ok: modelFound,
@@ -168,11 +223,15 @@ export function createAnthropicAdapter({ fetchImpl = globalThis.fetch } = {}) {
         return {
           ok: false,
           status:
-            error.code === 'INVALID_CREDENTIAL'
-              ? 'invalid_credential'
-              : error.code === 'PROVIDER_RATE_LIMITED'
-                ? 'rate_limited'
-                : 'unavailable',
+            error.code === 'DISCOVERY_UNSUPPORTED'
+              ? 'discovery_unsupported'
+              : error.code === 'INVALID_CREDENTIAL'
+                ? 'invalid_credential'
+                : error.code === 'PROVIDER_RATE_LIMITED'
+                  ? 'rate_limited'
+                  : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'LAN_OPT_IN_REQUIRED'
+                    ? 'invalid_endpoint'
+                    : 'unavailable',
           latencyMs: Date.now() - startedAt,
           errorCode: error.code || 'PROVIDER_UNAVAILABLE'
         };

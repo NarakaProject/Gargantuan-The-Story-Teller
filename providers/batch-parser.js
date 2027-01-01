@@ -28,7 +28,20 @@ const PROVIDER_ALIASES = new Map([
   ['openai-compatible', 'openai_compatible'],
   ['openai_compatible', 'openai_compatible'],
   ['openai compatible', 'openai_compatible'],
-  ['custom', 'openai_compatible']
+  ['custom', 'openai_compatible'],
+  ['anthropic-compatible', 'anthropic_compatible'],
+  ['anthropic_compatible', 'anthropic_compatible'],
+  ['anthropic compatible', 'anthropic_compatible'],
+  ['custom anthropic', 'anthropic_compatible'],
+  ['ollama', 'ollama'],
+  ['local-openai', 'local_openai_compatible'],
+  ['local openai', 'local_openai_compatible'],
+  ['local_openai_compatible', 'local_openai_compatible'],
+  ['local openai-compatible', 'local_openai_compatible'],
+  ['lmstudio', 'local_openai_compatible'],
+  ['lm studio', 'local_openai_compatible'],
+  ['llamacpp', 'local_openai_compatible'],
+  ['llama.cpp', 'local_openai_compatible']
 ]);
 
 export function resolveProviderAlias(rawLabel) {

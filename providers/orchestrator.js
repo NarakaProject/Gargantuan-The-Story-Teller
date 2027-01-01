@@ -9,7 +9,7 @@ import { getProviderAdapter, listProviderAdapters } from './registry.js';
 
 /**
  * Provider Orchestrator with Credential Pool, Deterministic Round-Robin Rotation,
- * Health States, and Rate-Limit Cooldowns (M4.1).
+ * Optional-Key Local Providers, Bounded Model Discovery Caching & Deduplication (M4.2).
  */
 
 const MAX_PER_PROVIDER = 2;
@@ -18,6 +18,8 @@ const MAX_POOL_ROTATION_ATTEMPTS = 3;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const MAX_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
 const TRANSIENT_COOLDOWN_MS = 30_000;
+const DISCOVERY_CACHE_TTL_MS = 30_000;
+const MAX_DISCOVERY_CACHE_ENTRIES = 64;
 
 function sleepWithAbort(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -70,6 +72,20 @@ export class ProviderOrchestrator {
     this.globalInFlight = 0;
     this.providerInFlight = new Map();
     this.selectionChain = Promise.resolve();
+    this.discoveryCache = new Map();
+    this.discoveryInFlight = new Map();
+    this.discoveryCacheTtlMs = options.discoveryCacheTtlMs ?? DISCOVERY_CACHE_TTL_MS;
+  }
+
+  invalidateDiscoveryCache(providerId = null) {
+    if (!providerId) {
+      this.discoveryCache.clear();
+      return;
+    }
+    const prefix = `${providerId}|`;
+    for (const key of this.discoveryCache.keys()) {
+      if (key.startsWith(prefix)) this.discoveryCache.delete(key);
+    }
   }
 
   async withSelectionLock(fn) {
@@ -123,12 +139,20 @@ export class ProviderOrchestrator {
   }
 
   isConfigured() {
-    if (this.vaultService.state !== 'unlocked') return false;
     const cfg = this.configStore.getSnapshot();
-    const pcfg = cfg.providers[cfg.activeProviderId];
+    const pid = cfg.activeProviderId;
+    const pcfg = cfg.providers[pid];
     if (!pcfg || !pcfg.enabled || !pcfg.modelId) return false;
-    if (cfg.activeProviderId === 'openai_compatible' && !pcfg.baseUrl) return false;
-    return this.getOrderedPoolCandidates(cfg.activeProviderId).length > 0;
+    let adapter;
+    try {
+      adapter = getProviderAdapter(pid, this.customAdapters);
+    } catch {
+      return false;
+    }
+    if (adapter.requiresBaseUrl && !pcfg.baseUrl) return false;
+    if (adapter.apiKeyOptional) return true;
+    if (this.vaultService.state !== 'unlocked') return false;
+    return this.getOrderedPoolCandidates(pid).length > 0;
   }
 
   acquirePermit(providerId) {
@@ -181,12 +205,17 @@ export class ProviderOrchestrator {
       });
 
       const eligibleCount = this.getOrderedPoolCandidates(pid, nowTs).length;
+      const isOptionalKey = Boolean(adapter.apiKeyOptional);
       let activeCredential = null;
-      let credentialStatus = 'missing';
+      let credentialStatus = isOptionalKey ? 'optional' : 'missing';
       if (vaultStatus !== 'unlocked') {
-        credentialStatus = pcfg.activeCredentialId || cfg.activeProviderId === pid ? 'vault_locked' : 'missing';
+        if (isOptionalKey) {
+          credentialStatus = 'optional';
+        } else {
+          credentialStatus = pcfg.activeCredentialId || cfg.activeProviderId === pid ? 'vault_locked' : 'missing';
+        }
       } else if (pcfg.selectionMode === 'auto') {
-        credentialStatus = eligibleCount > 0 ? 'ready' : vaultCreds.length > 0 ? 'pool_exhausted' : 'missing';
+        credentialStatus = eligibleCount > 0 ? 'ready' : vaultCreds.length > 0 ? 'pool_exhausted' : (isOptionalKey ? 'optional' : 'missing');
         activeCredential = credentials[0] || null;
       } else if (pcfg.activeCredentialId) {
         const found = credentials.find((c) => c.id === pcfg.activeCredentialId);
@@ -194,15 +223,19 @@ export class ProviderOrchestrator {
           activeCredential = found;
           credentialStatus = found.enabled && found.healthState !== 'invalid' && !found.cooldownUntil ? 'ready' : found.healthState;
         } else {
-          credentialStatus = 'credential_unavailable';
+          credentialStatus = isOptionalKey ? 'optional' : 'credential_unavailable';
         }
       }
 
       return {
         providerId: pid,
-        displayName: pid === 'openai_compatible' ? (pcfg.displayName || adapter.displayName) : adapter.displayName,
+        displayName: adapter.requiresBaseUrl ? (pcfg.displayName || adapter.displayName) : adapter.displayName,
         adapterType: adapter.adapterType || 'native',
+        category: adapter.category || (adapter.requiresBaseUrl ? 'custom' : 'official'),
+        protocol: adapter.protocol || adapter.adapterType || 'native',
+        endpointScope: adapter.endpointScope || (adapter.requiresBaseUrl ? 'public_custom' : 'official'),
         requiresBaseUrl: Boolean(adapter.requiresBaseUrl),
+        apiKeyOptional: isOptionalKey,
         supportsAttributionHeaders: Boolean(adapter.supportsAttributionHeaders),
         isActive: cfg.activeProviderId === pid,
         enabled: Boolean(pcfg.enabled),
@@ -338,38 +371,197 @@ export class ProviderOrchestrator {
   }
 
   async testProvider(providerId, { modelId, signal } = {}) {
-    const candidates = this.getOrderedPoolCandidates(providerId);
-    const cfg = this.configStore.getSnapshot();
-    const fallbackId = cfg.providers[providerId]?.activeCredentialId;
-    const targetId = candidates[0]?.id || fallbackId;
-    if (!targetId) {
-      throw makeProviderError(400, 'CREDENTIAL_NOT_FOUND', `No eligible credential is available for "${providerId}".`);
-    }
-    return this.testCredential(providerId, targetId, { modelId, signal });
-  }
-
-  async discoverModels(providerId, { signal } = {}) {
     const adapter = getProviderAdapter(providerId, this.customAdapters);
     const candidates = this.getOrderedPoolCandidates(providerId);
-    if (candidates.length === 0 || this.vaultService.state !== 'unlocked') {
-      return { providerId, source: 'seed', models: [...adapter.seedModels] };
-    }
     const cfg = this.configStore.getSnapshot();
     const pcfg = cfg.providers[providerId];
+    const fallbackId = pcfg?.activeCredentialId;
+    const targetId = candidates[0]?.id || fallbackId;
+
+    if (targetId && this.vaultService.state === 'unlocked') {
+      return this.testCredential(providerId, targetId, { modelId, signal });
+    }
+
+    if (!adapter.apiKeyOptional) {
+      throw makeProviderError(400, 'CREDENTIAL_NOT_FOUND', `No eligible credential is available for "${providerId}".`);
+    }
+
+    // Optional-key local provider connectivity check without requiring vault unlock or API key
     const release = this.acquirePermit(providerId);
     const totalController = new AbortController();
     const timer = setTimeout(() => totalController.abort(new Error('timeout')), 20_000);
     timer.unref?.();
     try {
-      const live = await this.vaultService.withCredential(candidates[0].id, async (cred, vaultSignal) => {
-        const combined = combineSignals([signal, vaultSignal, this.shutdownSignal, totalController.signal]);
-        return adapter.listModels({ apiKey: cred.apiKey, signal: combined, runtimeConfig: pcfg });
+      const combined = combineSignals([signal, this.shutdownSignal, totalController.signal]);
+      const result = await adapter.healthCheck({
+        apiKey: null,
+        modelId: modelId || pcfg.modelId,
+        signal: combined,
+        runtimeConfig: pcfg
       });
-      this.vaultService.touchActivity();
-      return { providerId, source: 'live', models: live };
+      this.logger?.info('Local provider health check completed', {
+        providerId,
+        ok: result.ok,
+        status: result.status,
+        latencyMs: result.latencyMs,
+        errorCode: result.errorCode
+      });
+      return result;
     } finally {
       clearTimeout(timer);
       release();
+    }
+  }
+
+  _normalizeDiscoveryModels(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const m of list) {
+      if (!m || typeof m.id !== 'string' || !m.id.trim()) continue;
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      const item = {
+        id: m.id,
+        name: typeof m.displayName === 'string' && m.displayName.trim()
+          ? m.displayName.trim()
+          : (typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id),
+        source: m.source === 'seed' ? 'seed' : 'live'
+      };
+      if (Number.isInteger(m.contextWindow) && m.contextWindow > 0) {
+        item.contextWindow = m.contextWindow;
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  _mapDiscoveryError(error) {
+    const code = error?.code || 'PROVIDER_ERROR';
+    if (code === 'DISCOVERY_UNSUPPORTED') return { status: 'unsupported', errorCode: code, message: error.message };
+    if (code === 'INVALID_CREDENTIAL') return { status: 'auth_failed', errorCode: code, message: error.message };
+    if (code === 'PROVIDER_RATE_LIMITED') return { status: 'rate_limited', errorCode: code, message: error.message };
+    if (code === 'ENDPOINT_UNREACHABLE' || code === 'PROVIDER_UNAVAILABLE') {
+      return { status: 'unreachable', errorCode: code, message: error.message };
+    }
+    return { status: 'error', errorCode: code, message: error.message || 'Model discovery failed.' };
+  }
+
+  async discoverModels(providerId, { refresh = false, signal } = {}) {
+    const adapter = getProviderAdapter(providerId, this.customAdapters);
+    const cfg = this.configStore.getSnapshot();
+    const pcfg = cfg.providers[providerId] || {};
+    const seedModels = this._normalizeDiscoveryModels(adapter.seedModels);
+
+    if (adapter.requiresBaseUrl && !pcfg.baseUrl) {
+      return {
+        providerId,
+        source: 'none',
+        status: 'not_configured',
+        cached: false,
+        fetchedAt: null,
+        errorCode: 'INVALID_ENDPOINT_URL',
+        message: 'Configure a Base URL to discover models.',
+        models: seedModels
+      };
+    }
+
+    const candidates = this.getOrderedPoolCandidates(providerId);
+    const candidateId = candidates[0]?.id || null;
+    const isOptionalKey = Boolean(adapter.apiKeyOptional);
+
+    if (!isOptionalKey && (this.vaultService.state !== 'unlocked' || !candidateId)) {
+      return {
+        providerId,
+        source: seedModels.length > 0 ? 'seed' : 'none',
+        status: this.vaultService.state !== 'unlocked' ? 'waiting_vault' : 'not_configured',
+        cached: false,
+        fetchedAt: null,
+        errorCode: this.vaultService.state !== 'unlocked' ? 'VAULT_LOCKED' : 'CREDENTIAL_NOT_FOUND',
+        message: this.vaultService.state !== 'unlocked'
+          ? 'Unlock the credential vault to discover live models.'
+          : 'Add a credential to discover live models.',
+        models: seedModels
+      };
+    }
+
+    const cacheKey = `${providerId}|${pcfg.baseUrl || ''}|${pcfg.allowLan ? '1' : '0'}|${candidateId || 'nokey'}`;
+    const nowTs = this.now();
+
+    if (!refresh && this.discoveryCacheTtlMs > 0) {
+      const hit = this.discoveryCache.get(cacheKey);
+      if (hit && hit.expiresAt > nowTs) {
+        return { ...hit.payload, cached: true };
+      }
+    }
+
+    if (this.discoveryInFlight.has(cacheKey)) {
+      return this.discoveryInFlight.get(cacheKey);
+    }
+
+    const task = (async () => {
+      const release = this.acquirePermit(providerId);
+      const totalController = new AbortController();
+      const timer = setTimeout(() => totalController.abort(new Error('timeout')), 20_000);
+      timer.unref?.();
+      try {
+        let rawList;
+        if (candidateId && this.vaultService.state === 'unlocked') {
+          rawList = await this.vaultService.withCredential(candidateId, async (cred, vaultSignal) => {
+            const combined = combineSignals([signal, vaultSignal, this.shutdownSignal, totalController.signal]);
+            return adapter.listModels({ apiKey: cred.apiKey, signal: combined, runtimeConfig: pcfg });
+          });
+          this.vaultService.touchActivity();
+        } else {
+          const combined = combineSignals([signal, this.shutdownSignal, totalController.signal]);
+          rawList = await adapter.listModels({ apiKey: null, signal: combined, runtimeConfig: pcfg });
+        }
+
+        const models = this._normalizeDiscoveryModels(rawList);
+        const payload = {
+          providerId,
+          source: 'live',
+          status: models.length > 0 ? 'ready' : 'empty',
+          cached: false,
+          fetchedAt: new Date(this.now()).toISOString(),
+          errorCode: null,
+          message: models.length === 0 ? 'The endpoint returned no models.' : null,
+          models
+        };
+
+        if (this.discoveryCacheTtlMs > 0) {
+          if (this.discoveryCache.size >= MAX_DISCOVERY_CACHE_ENTRIES) {
+            const oldestKey = this.discoveryCache.keys().next().value;
+            if (oldestKey !== undefined) this.discoveryCache.delete(oldestKey);
+          }
+          this.discoveryCache.set(cacheKey, { payload, expiresAt: this.now() + this.discoveryCacheTtlMs });
+        }
+        return payload;
+      } catch (error) {
+        const mapped = this._mapDiscoveryError(error);
+        return {
+          providerId,
+          source: seedModels.length > 0 ? 'seed' : 'none',
+          status: mapped.status,
+          cached: false,
+          fetchedAt: null,
+          errorCode: mapped.errorCode,
+          message: mapped.message,
+          models: seedModels
+        };
+      } finally {
+        clearTimeout(timer);
+        release();
+      }
+    })();
+
+    this.discoveryInFlight.set(cacheKey, task);
+    try {
+      return await task;
+    } finally {
+      if (this.discoveryInFlight.get(cacheKey) === task) {
+        this.discoveryInFlight.delete(cacheKey);
+      }
     }
   }
 
@@ -378,8 +570,9 @@ export class ProviderOrchestrator {
     const providerId = cfg.activeProviderId;
     const adapter = getProviderAdapter(providerId, this.customAdapters);
     const pcfg = cfg.providers[providerId];
+    const isOptionalKey = Boolean(adapter.apiKeyOptional);
 
-    if (this.vaultService.state !== 'unlocked') {
+    if (!isOptionalKey && this.vaultService.state !== 'unlocked') {
       if (this.vaultService.state === 'uninitialized') {
         throw makeProviderError(428, 'VAULT_UNINITIALIZED', 'Credential vault has not been initialized yet.');
       }
@@ -400,7 +593,7 @@ export class ProviderOrchestrator {
       return list;
     });
 
-    if (candidates.length === 0) {
+    if (!isOptionalKey && candidates.length === 0) {
       throw makeProviderError(429, 'NO_ELIGIBLE_CREDENTIAL', `No eligible credential available for provider "${providerId}".`);
     }
 
@@ -410,12 +603,71 @@ export class ProviderOrchestrator {
     const totalTimer = setTimeout(() => totalController.abort(new Error('total_deadline')), this.totalDeadlineMs);
     totalTimer.unref?.();
     const startedAt = Date.now();
-    const maxTries = Math.min(candidates.length, MAX_POOL_ROTATION_ATTEMPTS);
+    const maxTries = candidates.length > 0 ? Math.min(candidates.length, MAX_POOL_ROTATION_ATTEMPTS) : 1;
     let lastErr = null;
     let attemptsMade = 0;
 
     try {
       const baseSignal = combineSignals([request.signal, this.shutdownSignal, totalController.signal]);
+
+      // Optional-key local execution when vault is locked or no credentials stored
+      if (isOptionalKey && candidates.length === 0) {
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(new Error('attempt_timeout')), this.attemptTimeoutMs);
+        attemptTimer.unref?.();
+        attemptsMade = 1;
+        try {
+          const attemptSignal = combineSignals([baseSignal, attemptController.signal]);
+          const rawRes = await adapter.generate({
+            requestId: request.requestId,
+            modelId: pcfg.modelId,
+            prompt,
+            temperature: pcfg.temperature,
+            maxOutputTokens: pcfg.maxOutputTokens,
+            apiKey: null,
+            signal: attemptSignal,
+            runtimeConfig: pcfg
+          });
+          const parsed = parseStructuredJsonOutput(rawRes.rawText);
+          this.logger?.info('Local provider generation succeeded', {
+            requestId: request.requestId,
+            providerId,
+            modelId: rawRes.modelId,
+            latencyMs: Date.now() - startedAt,
+            usage: rawRes.usage
+          });
+          return {
+            requestId: request.requestId,
+            status: 'ok',
+            output: {
+              ...parsed.output,
+              characterId: request.character.id
+            },
+            meta: {
+              providerId,
+              credentialId: null,
+              modelId: rawRes.modelId,
+              promptVersion: prompt.promptVersion,
+              contextManifestHash: prompt.contextManifestHash,
+              finishReason: rawRes.finishReason,
+              usage: rawRes.usage,
+              latencyMs: rawRes.latencyMs,
+              warnings: [...prompt.warnings, ...parsed.warnings],
+              generatedAt: rawRes.generatedAt
+            }
+          };
+        } catch (error) {
+          if (baseSignal?.aborted || error?.code === 'REQUEST_CANCELLED') {
+            throw makeProviderError(499, 'REQUEST_CANCELLED', error.message || 'Provider request cancelled.');
+          }
+          if (attemptController.signal.aborted) {
+            throw makeProviderError(504, 'REQUEST_TIMEOUT', 'Provider request timed out.');
+          }
+          throw error;
+        } finally {
+          clearTimeout(attemptTimer);
+        }
+      }
 
       for (let idx = 0; idx < maxTries; idx += 1) {
         const candidate = candidates[idx];

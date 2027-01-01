@@ -144,6 +144,7 @@ export const api = {
     request('PUT', `/api/providers/${encodeURIComponent(providerId)}/credential-state/${encodeURIComponent(credId)}`, { enabled }),
   testProviderCredential: (providerId, credId, payload = {}) =>
     request('POST', `/api/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credId)}/test`, payload),
-  listProviderModels: (providerId) => request('GET', `/api/providers/${encodeURIComponent(providerId)}/models`),
+  listProviderModels: (providerId, { refresh = false } = {}) =>
+    request('GET', `/api/providers/${encodeURIComponent(providerId)}/models${refresh ? '?refresh=true' : ''}`),
   testProvider: (providerId, payload = {}) => request('POST', `/api/providers/${encodeURIComponent(providerId)}/test`, payload)
 };

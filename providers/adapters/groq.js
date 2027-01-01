@@ -25,6 +25,12 @@ export function createGroqAdapter({ fetchImpl = globalThis.fetch } = {}) {
   return {
     providerId: 'groq',
     displayName: 'Groq',
+    adapterType: 'groq_native',
+    category: 'official',
+    protocol: 'groq_native',
+    endpointScope: 'official',
+    requiresBaseUrl: false,
+    apiKeyOptional: false,
     capabilities: Object.freeze({
       structuredJson: true,
       systemRole: true,

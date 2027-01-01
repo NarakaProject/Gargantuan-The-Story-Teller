@@ -20,9 +20,11 @@ import { buildChatCompletionsUrl, buildModelsUrl } from '../endpoint-validator.j
 
 function buildAuthHeaders(apiKey, extra = {}) {
   const headers = {
-    Authorization: `Bearer ${apiKey}`,
     Accept: 'application/json'
   };
+  if (typeof apiKey === 'string' && apiKey.trim().length > 0) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
   if (extra.httpReferer && typeof extra.httpReferer === 'string' && extra.httpReferer.trim()) {
     const ref = extra.httpReferer.trim();
     if (/^https?:\/\//i.test(ref) && ref.length <= 256) {
@@ -39,6 +41,8 @@ export function createOpenAiCompatibleAdapter({
   providerId = 'openai_compatible',
   displayName = 'OpenAI-Compatible',
   fixedBaseUrl = null,
+  endpointScope = fixedBaseUrl ? 'official' : 'public_custom',
+  apiKeyOptional = false,
   seedModels = [],
   supportsAttributionHeaders = false,
   fetchImpl = globalThis.fetch
@@ -52,11 +56,20 @@ export function createOpenAiCompatibleAdapter({
     return raw;
   };
 
+  const urlOptions = (runtimeConfig = {}) => ({
+    endpointScope: endpointScope === 'official' ? 'public_custom' : endpointScope,
+    allowLan: Boolean(runtimeConfig.allowLan)
+  });
+
   return {
     providerId,
     displayName,
     adapterType: 'openai_compatible',
+    category: endpointScope === 'local' ? 'local' : fixedBaseUrl === null ? 'custom' : 'official',
+    protocol: 'openai_chat_completions',
+    endpointScope,
     requiresBaseUrl: fixedBaseUrl === null,
+    apiKeyOptional: Boolean(apiKeyOptional),
     supportsAttributionHeaders,
     fixedBaseUrl,
     capabilities: Object.freeze({
@@ -69,15 +82,32 @@ export function createOpenAiCompatibleAdapter({
     }),
     seedModels: Object.freeze([...seedModels]),
 
-    async listModels({ apiKey, signal, runtimeConfig = {} }) {
-      const base = resolveBaseUrl(runtimeConfig);
-      const url = buildModelsUrl(base);
-      const res = await fetchImpl(url, {
-        method: 'GET',
-        headers: buildAuthHeaders(apiKey, supportsAttributionHeaders ? runtimeConfig : {}),
-        redirect: 'error',
-        signal
-      });
+    async listModels({ apiKey = null, signal, runtimeConfig = {} }) {
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/models`
+        : buildModelsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      let res;
+      try {
+        res = await fetchImpl(url, {
+          method: 'GET',
+          headers: buildAuthHeaders(apiKey, supportsAttributionHeaders ? runtimeConfig : {}),
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} model discovery was cancelled or timed out.`);
+        }
+        throw makeProviderError(503, 'ENDPOINT_UNREACHABLE', `Failed to reach ${displayName} endpoint.`, { retryable: true });
+      }
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel?.().catch(() => {});
+        throw makeProviderError(
+          res.status,
+          'DISCOVERY_UNSUPPORTED',
+          `${displayName} endpoint does not advertise GET /v1/models. Enter a model ID manually.`
+        );
+      }
       if (!res.ok) {
         await res.body?.cancel?.().catch(() => {});
         throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
@@ -94,19 +124,20 @@ export function createOpenAiCompatibleAdapter({
         .filter((m) => m && isValidModelId(m.id))
         .map((m) => ({
           id: m.id,
-          displayName: m.name || m.id,
+          displayName: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id,
           contextWindow: Number.isInteger(m.context_length || m.context_window) ? (m.context_length || m.context_window) : null,
           source: 'live'
         }))
         .sort((a, b) => a.id.localeCompare(b.id));
     },
 
-    async generate({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal, runtimeConfig = {} }) {
+    async generate({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey = null, signal, runtimeConfig = {} }) {
       if (!isValidModelId(modelId)) {
         throw makeProviderError(400, 'MODEL_UNSUPPORTED', `Invalid ${displayName} model ID.`);
       }
-      const base = resolveBaseUrl(runtimeConfig);
-      const url = buildChatCompletionsUrl(base);
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/chat/completions`
+        : buildChatCompletionsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
       const startedAt = Date.now();
 
       const body = JSON.stringify({
@@ -135,7 +166,7 @@ export function createOpenAiCompatibleAdapter({
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
         }
-        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', `Failed to reach ${displayName} endpoint.`, { retryable: true });
+        throw makeProviderError(503, endpointScope === 'local' ? 'ENDPOINT_UNREACHABLE' : 'PROVIDER_UNAVAILABLE', `Failed to reach ${displayName} endpoint.`, { retryable: true });
       }
 
       if (!res.ok) {
@@ -181,7 +212,7 @@ export function createOpenAiCompatibleAdapter({
       };
     },
 
-    async healthCheck({ apiKey, modelId, signal, runtimeConfig = {} }) {
+    async healthCheck({ apiKey = null, modelId, signal, runtimeConfig = {} }) {
       const startedAt = Date.now();
       try {
         const models = await this.listModels({ apiKey, signal, runtimeConfig });
@@ -197,13 +228,17 @@ export function createOpenAiCompatibleAdapter({
         return {
           ok: false,
           status:
-            error.code === 'INVALID_CREDENTIAL'
-              ? 'invalid_credential'
-              : error.code === 'PROVIDER_RATE_LIMITED'
-                ? 'rate_limited'
-                : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST'
-                  ? 'invalid_endpoint'
-                  : 'unavailable',
+            error.code === 'DISCOVERY_UNSUPPORTED'
+              ? 'discovery_unsupported'
+              : error.code === 'ENDPOINT_UNREACHABLE'
+                ? 'unreachable'
+                : error.code === 'INVALID_CREDENTIAL'
+                  ? 'invalid_credential'
+                  : error.code === 'PROVIDER_RATE_LIMITED'
+                    ? 'rate_limited'
+                    : error.code === 'INVALID_ENDPOINT_URL' || error.code === 'BLOCKED_ENDPOINT_HOST' || error.code === 'LAN_OPT_IN_REQUIRED'
+                      ? 'invalid_endpoint'
+                      : 'unavailable',
           latencyMs: Date.now() - startedAt,
           errorCode: error.code || 'PROVIDER_UNAVAILABLE'
         };

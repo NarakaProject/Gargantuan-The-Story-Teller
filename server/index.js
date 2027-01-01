@@ -483,6 +483,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
 
   router.post('/api/vault/lock', async (_req, res, { requestId }) => {
     const result = await vaultService.lock();
+    providerOrchestrator.invalidateDiscoveryCache();
     sendJson(res, 200, { vault: result, requestId });
   });
 
@@ -499,6 +500,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
       label: body.label,
       apiKey: body.apiKey
     });
+    providerOrchestrator.invalidateDiscoveryCache(body.providerId);
     sendJson(res, 201, { credential, requestId });
   });
 
@@ -516,6 +518,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     const existingFps = vaultService.getExistingKeyFingerprints();
     const parsed = parseBatchCredentials(body.text, existingFps);
     const result = await vaultService.batchAddCredentials(parsed.acceptedEntries);
+    providerOrchestrator.invalidateDiscoveryCache();
     sendJson(res, 201, {
       imported: result.imported,
       skippedDuplicates: result.skippedDuplicates,
@@ -539,6 +542,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
       return;
     }
     const result = await vaultService.deleteCredential(params.credId);
+    providerOrchestrator.invalidateDiscoveryCache();
     sendJson(res, 200, { ...result, requestId });
   });
 
@@ -579,6 +583,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
   router.put(/^\/api\/providers\/(?<providerId>[^/]+)\/config$/, async (req, res, { requestId, params }) => {
     const body = await readJsonBody(req, 16 * 1024);
     await providerConfigStore.updateProviderConfig(params.providerId, body);
+    providerOrchestrator.invalidateDiscoveryCache(params.providerId);
     sendJson(res, 200, { ...providerOrchestrator.getPublicOverview(), requestId });
   });
 
@@ -598,6 +603,7 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
       }
     }
     await providerConfigStore.setActiveCredential(params.providerId, credId);
+    providerOrchestrator.invalidateDiscoveryCache(params.providerId);
     sendJson(res, 200, { ...providerOrchestrator.getPublicOverview(), requestId });
   });
 
@@ -633,8 +639,9 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     }
   });
 
-  router.get(/^\/api\/providers\/(?<providerId>[^/]+)\/models$/, async (_req, res, { requestId, params }) => {
-    const result = await providerOrchestrator.discoverModels(params.providerId);
+  router.get(/^\/api\/providers\/(?<providerId>[^/]+)\/models$/, async (_req, res, { requestId, params, query }) => {
+    const refresh = query.get('refresh') === 'true';
+    const result = await providerOrchestrator.discoverModels(params.providerId, { refresh });
     sendJson(res, 200, { ...result, requestId });
   });
 

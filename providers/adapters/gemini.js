@@ -34,6 +34,12 @@ export function createGeminiAdapter({ fetchImpl = globalThis.fetch } = {}) {
   return {
     providerId: 'gemini',
     displayName: 'Google Gemini',
+    adapterType: 'gemini_native',
+    category: 'official',
+    protocol: 'gemini_native',
+    endpointScope: 'official',
+    requiresBaseUrl: false,
+    apiKeyOptional: false,
     capabilities: Object.freeze({
       structuredJson: true,
       systemRole: true,
