@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { validateAndApplyStateDelta } from '../sessions/schema.js';
+import { reconstructStateFromHistory } from '../sessions/schema.js';
 import { writeJsonAtomic } from './atomic.js';
 import { appendJsonl, readJsonl } from './jsonl.js';
 import { createPackLockCoordinator } from './pack-lock.js';
@@ -141,22 +141,145 @@ export class SessionsStore {
   }
 
   /**
+   * Analyze append-only turn records into active chronological turns, logged manual state
+   * corrections, superseded turn IDs, and deterministic historyRevision.
+   *
+   * Single-record atomic commit semantics (M5.5.2):
+   * - A replacement `turn` carrying `replacesTurnId` supersedes its target immediately once durable.
+   * - A `turn_superseded` record with `replacementTurnId` only takes effect if that replacement exists.
+   * - A legacy `turn_superseded` record without `replacementTurnId` only takes effect if a later turn
+   *   or `regeneratedFromTurnId` replacement exists (preventing loss of the last turn on partial crash).
+   * - Diagnostic `regen_intent` records are ignored for active turns and state.
+   */
+  computeTurnHistory(rawRecords) {
+    const validRecords = Array.isArray(rawRecords) ? rawRecords.filter((r) => r && typeof r === 'object') : [];
+    const bySeq = (a, b) => (Number.isInteger(a.seq) ? a.seq : 0) - (Number.isInteger(b.seq) ? b.seq : 0);
+    const ordered = [...validRecords].sort(bySeq);
+
+    const turnRecords = ordered.filter((r) => (r.recordType === 'turn' || !r.recordType) && typeof r.turnId === 'string');
+    const stateCorrections = ordered.filter((r) => r.recordType === 'state_correction');
+    const turnIdsPresent = new Set(turnRecords.map((t) => t.turnId));
+    const supersededIds = new Set();
+
+    // 1. Replacement turns commit supersession atomically in a single record.
+    for (const r of turnRecords) {
+      if (typeof r.replacesTurnId === 'string' && turnIdsPresent.has(r.replacesTurnId)) {
+        supersededIds.add(r.replacesTurnId);
+      }
+    }
+
+    // 2. Explicit turn_superseded records (safe for both M5.5 and legacy pre-M5.5 logs).
+    for (const r of ordered) {
+      if (r.recordType !== 'turn_superseded' || typeof r.supersededTurnId !== 'string') continue;
+      if (typeof r.replacementTurnId === 'string') {
+        if (turnIdsPresent.has(r.replacementTurnId)) {
+          supersededIds.add(r.supersededTurnId);
+        }
+        continue;
+      }
+      // Legacy pre-M5.5 fallback: require evidence of a replacement turn.
+      const hasLegacyReplacement = turnRecords.some(
+        (t) =>
+          t.turnId !== r.supersededTurnId &&
+          (t.regeneratedFromTurnId === r.supersededTurnId ||
+            (Number.isInteger(t.seq) && Number.isInteger(r.seq) && t.seq > r.seq))
+      );
+      if (hasLegacyReplacement) {
+        supersededIds.add(r.supersededTurnId);
+      }
+    }
+
+    const activeTurns = turnRecords.filter((t) => !supersededIds.has(t.turnId));
+    const replayableRecords = [...activeTurns, ...stateCorrections].sort(bySeq);
+    const historyRevision = turnRecords.length + stateCorrections.length;
+    const activeLastTurnId = activeTurns.length > 0 ? activeTurns[activeTurns.length - 1].turnId : null;
+
+    return {
+      turnRecords,
+      activeTurns,
+      stateCorrections,
+      replayableRecords,
+      supersededIds,
+      historyRevision,
+      activeLastTurnId
+    };
+  }
+
+  /**
    * Collapse append-only turn records into active chronological turns (hiding superseded
    * originals replaced by regenerate, while keeping the raw JSONL audit log intact).
    */
   collapseActiveTurns(rawRecords) {
-    const supersededIds = new Set();
-    for (const r of rawRecords) {
-      if (r && r.recordType === 'turn_superseded' && typeof r.supersededTurnId === 'string') {
-        supersededIds.add(r.supersededTurnId);
-      }
-    }
-    return rawRecords.filter((r) => r && r.recordType !== 'turn_superseded' && !supersededIds.has(r.turnId));
+    return this.computeTurnHistory(rawRecords).activeTurns;
   }
 
   /**
-   * Deterministic recovery reconciling interrupted writes between `turns.jsonl`
-   * and `state.json` / `metadata.json` without duplicating turns.
+   * Exclude continuity summaries that were explicitly invalidated or cover any superseded turn.
+   * Preserves raw summary history inside summaries.jsonl while preventing obsolete facts from
+   * re-entering prompts or surviving restarts as active summaries (M5.5.3).
+   */
+  filterValidSummaries(rawSummaries, activeTurns, supersededIds, rawTurns = []) {
+    const records = Array.isArray(rawSummaries) ? rawSummaries.filter((r) => r && typeof r === 'object') : [];
+    const explicitlyInvalidated = new Set();
+    const summaryInvalidations = [];
+
+    for (const r of records) {
+      if (r.recordType === 'summary_invalidated') {
+        summaryInvalidations.push(r);
+        if (Array.isArray(r.invalidatedSummaryIds)) {
+          for (const id of r.invalidatedSummaryIds) {
+            if (typeof id === 'string') explicitlyInvalidated.add(id);
+          }
+        }
+      }
+    }
+
+    const activeTurnIds = new Set(activeTurns.map((t) => t.turnId));
+    const supersededTurnSeqs = [];
+    for (const t of rawTurns) {
+      if (t && supersededIds.has(t.turnId) && Number.isInteger(t.seq)) {
+        supersededTurnSeqs.push(t.seq);
+      }
+    }
+
+    const validSummaries = [];
+    const invalidatedSummaries = [];
+
+    for (const s of records) {
+      if (s.recordType === 'summary_invalidated') continue;
+      if (typeof s.summaryId !== 'string') continue;
+
+      let invalidReason = null;
+      if (explicitlyInvalidated.has(s.summaryId)) {
+        invalidReason = 'explicitly_invalidated';
+      } else if (Array.isArray(s.provenance?.turnIds) && s.provenance.turnIds.length > 0) {
+        const coversMissingOrSuperseded = s.provenance.turnIds.some(
+          (tid) => supersededIds.has(tid) || !activeTurnIds.has(tid)
+        );
+        if (coversMissingOrSuperseded) {
+          invalidReason = 'covers_superseded_turn';
+        }
+      } else if (Number.isInteger(s.coveredSeqRange?.endSeq) && s.coveredSeqRange.endSeq > 0) {
+        const endSeq = s.coveredSeqRange.endSeq;
+        if (supersededTurnSeqs.some((seq) => seq <= endSeq)) {
+          invalidReason = 'legacy_range_superseded';
+        }
+      }
+
+      if (invalidReason) {
+        invalidatedSummaries.push({ ...s, invalidReason });
+      } else {
+        validSummaries.push(s);
+      }
+    }
+
+    return { validSummaries, invalidatedSummaries, summaryInvalidations };
+  }
+
+  /**
+   * Deterministic recovery reconciling interrupted writes between `turns.jsonl`,
+   * `summaries.jsonl`, `state.json`, and `metadata.json` without duplicating turns
+   * or replaying superseded effects.
    */
   async loadAndReconcile(sessionId) {
     const baseRes = await this.readBaseline(sessionId);
@@ -179,33 +302,93 @@ export class SessionsStore {
 
     let state = stateRes.data;
     let metadata = metaRes.data;
-    const activeTurns = this.collapseActiveTurns(turnLog.records);
 
-    // If turns.jsonl advanced past state.json due to interrupted write after JSONL append,
-    // replay pending appliedStateDelta records deterministically.
-    const behindSeq = turnLog.lastSeq > (state.lastSeq || 0);
-    if (behindSeq) {
-      const pending = turnLog.records
-        .filter((r) => r && r.recordType !== 'turn_superseded' && Number.isInteger(r.seq) && r.seq > (state.lastSeq || 0))
-        .sort((a, b) => a.seq - b.seq);
-      for (const turn of pending) {
-        if (turn.appliedStateDelta && typeof turn.appliedStateDelta === 'object') {
-          const applied = validateAndApplyStateDelta(state, turn.appliedStateDelta, { seq: turn.seq, source: 'turn_delta' });
-          state = applied.nextState;
-        }
-        state.lastSeq = turn.seq;
-      }
-      state.turnCount = activeTurns.length;
-      state = await this.writeState(sessionId, state);
+    const history = this.computeTurnHistory(turnLog.records);
+    const {
+      activeTurns,
+      stateCorrections,
+      replayableRecords,
+      supersededIds,
+      historyRevision,
+      activeLastTurnId
+    } = history;
 
-      metadata.lastSeq = turnLog.lastSeq;
-      metadata.turnCount = activeTurns.length;
-      metadata.openingGenerated = metadata.openingGenerated || activeTurns.some((t) => t.mode === 'opening');
-      metadata.lastTurnAt = activeTurns[activeTurns.length - 1]?.ts || metadata.lastTurnAt;
-      metadata = await this.writeMetadata(sessionId, metadata);
+    const summaryState = this.filterValidSummaries(summaryLog.records, activeTurns, supersededIds, turnLog.records);
+    const { validSummaries, invalidatedSummaries } = summaryState;
+    const expectedLastSummarizedSeq = validSummaries.reduce(
+      (max, s) => Math.max(max, Number.isInteger(s.coveredSeqRange?.endSeq) ? s.coveredSeqRange.endSeq : 0),
+      0
+    );
 
+    const hasStateLag = turnLog.lastSeq > (state.lastSeq || 0);
+    const hasCountMismatch = (state.turnCount || 0) !== activeTurns.length;
+    const hasLastTurnMismatch = state.activeLastTurnId !== undefined && state.activeLastTurnId !== activeLastTurnId;
+    const hasRevisionMismatch = state.historyRevision !== undefined && state.historyRevision !== historyRevision;
+    const hasLegacySuperseded = state.historyRevision === undefined && supersededIds.size > 0;
+
+    const onlyDiagnosticMarkersAhead =
+      hasStateLag &&
+      !hasCountMismatch &&
+      !hasLastTurnMismatch &&
+      !hasRevisionMismatch &&
+      state.historyRevision !== undefined &&
+      turnLog.records
+        .filter((r) => r && Number.isInteger(r.seq) && r.seq > (state.lastSeq || 0))
+        .every((r) => r.recordType === 'regen_intent' || r.recordType === 'turn_superseded');
+
+    if (onlyDiagnosticMarkersAhead) {
+      state = await this.writeState(sessionId, {
+        ...state,
+        lastSeq: turnLog.lastSeq,
+        historyRevision,
+        activeLastTurnId
+      });
       recovered = true;
-      warnings.push(`Recovered session state from turns.jsonl up to seq ${turnLog.lastSeq}.`);
+      warnings.push(`Reconciled trailing non-turn markers up to seq ${turnLog.lastSeq}.`);
+    } else if (hasStateLag || hasCountMismatch || hasLastTurnMismatch || hasRevisionMismatch || hasLegacySuperseded) {
+      const priorManualCount = Array.isArray(state.manualCorrections) ? state.manualCorrections.length : 0;
+      state = reconstructStateFromHistory(baseRes.data, replayableRecords, {
+        lastSeq: turnLog.lastSeq,
+        historyRevision,
+        activeLastTurnId
+      });
+      if (priorManualCount > stateCorrections.length) {
+        warnings.push('Legacy manual state correction lacked a turns.jsonl delta record and could not be replayed automatically.');
+      }
+      state = await this.writeState(sessionId, state);
+      recovered = true;
+      warnings.push(`Reconstructed authoritative state from active history up to seq ${turnLog.lastSeq} (rev ${historyRevision}).`);
+    }
+
+    const expectedOpeningGenerated = Boolean(metadata.openingGenerated) || activeTurns.some((t) => t.mode === 'opening');
+    const expectedLastTurnAt = activeTurns[activeTurns.length - 1]?.ts || (activeTurns.length === 0 ? null : metadata.lastTurnAt);
+    const expectedLastSummaryAt = validSummaries[validSummaries.length - 1]?.ts || null;
+    const needsMetaReconcile =
+      (metadata.lastSeq || 0) !== turnLog.lastSeq ||
+      (metadata.turnCount || 0) !== activeTurns.length ||
+      metadata.openingGenerated !== expectedOpeningGenerated ||
+      (metadata.lastSummarizedSeq || 0) !== expectedLastSummarizedSeq ||
+      (metadata.historyRevision !== undefined && metadata.historyRevision !== historyRevision) ||
+      (metadata.activeLastTurnId !== undefined && metadata.activeLastTurnId !== activeLastTurnId);
+
+    if (needsMetaReconcile) {
+      metadata = await this.writeMetadata(sessionId, {
+        ...metadata,
+        lastSeq: turnLog.lastSeq,
+        turnCount: activeTurns.length,
+        historyRevision,
+        activeLastTurnId,
+        openingGenerated: expectedOpeningGenerated,
+        lastTurnAt: expectedLastTurnAt,
+        lastSummarizedSeq: expectedLastSummarizedSeq,
+        lastSummaryAt: expectedLastSummaryAt
+      });
+      recovered = true;
+      warnings.push(`Reconciled session metadata to seq ${turnLog.lastSeq} (rev ${historyRevision}).`);
+    }
+
+    if (invalidatedSummaries.length > 0 && validSummaries.length === 0) {
+      warnings.push('Previous continuity summary was invalidated because a covered turn was superseded.');
     }
 
     return {
@@ -216,7 +399,14 @@ export class SessionsStore {
       state,
       rawTurns: turnLog.records,
       activeTurns,
-      summaries: summaryLog.records,
+      stateCorrections,
+      replayableRecords,
+      supersededIds,
+      historyRevision,
+      activeLastTurnId,
+      summaries: validSummaries,
+      allSummaries: summaryLog.records,
+      invalidatedSummaries,
       lastSeq: turnLog.lastSeq,
       recovered,
       warnings

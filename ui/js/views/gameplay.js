@@ -174,8 +174,20 @@ export function createGameplayController({ showToast }) {
     localState.activeAbort = ac;
     renderCurrent();
     try {
-      await api.regenerateLastTurn(localState.activeSessionId, { signal: ac.signal });
-      showToast(t('gameplay.regeneratedToast'));
+      const regenKey = makeIdempotencyKey('regen');
+      const res = await api.regenerateLastTurn(
+        localState.activeSessionId,
+        {
+          idempotencyKey: regenKey,
+          expectedLastSeq: localState.sessionData?.metadata?.lastSeq ?? undefined
+        },
+        { signal: ac.signal }
+      );
+      showToast(
+        Array.isArray(res.invalidatedSummaryIds) && res.invalidatedSummaryIds.length > 0
+          ? t('gameplay.regeneratedSummaryInvalidatedToast')
+          : t('gameplay.regeneratedToast')
+      );
       await openSession(localState.activeSessionId);
     } catch (err) {
       localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('gameplay.turnError'));
@@ -430,7 +442,12 @@ export function createGameplayController({ showToast }) {
               el('span', { className: 'field-hint mono', text: `seq ${latestSummary.coveredSeqRange.startSeq}–${latestSummary.coveredSeqRange.endSeq}` }),
               el('p', { className: 'body-muted', text: latestSummary.rollingSummary })
             ])
-          : el('p', { className: 'field-hint', text: t('gameplay.noSummaryYet') })
+          : el('p', {
+              className: 'field-hint',
+              text: (sd.invalidatedSummariesCount || 0) > 0
+                ? t('gameplay.summaryInvalidatedNotice')
+                : t('gameplay.noSummaryYet')
+            })
       ]),
       el('div', { className: 'inspector-block field-hint mono' }, [
         el('span', {

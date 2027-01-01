@@ -28,10 +28,10 @@
 
 ## 5. Story Session Runtime (`sessions/`, `storage/sessions-store.js`)
 - **M5.0 Document Excerpts (`narratives/context-provider.js`):** `getDocumentExcerpts()` reads verified raw `.docs/` sidecar slices under read leases with deterministic keyword/section scoring, UTF-8-safe truncation, provenance, and `excerptSha256`.
-- **M5.1–M5.4 Lifecycle & Continuity:** Immutable `session.json` frozen baseline keeps active stories reproducible even if source packs are edited/deleted. Two-phase per-session locking guards turn generation and regeneration; `idempotencyKey` prevents duplicate turns; `expectedLastSeq` prevents race overwrites; `validateAndApplyStateDelta()` enforces server-owned state; `parseNarrativeTurnOutput()` provides safe prose-only fallback (D3); `summaries.jsonl` holds manual or opt-in rolling summaries subordinate to `state.json`.
+- **M5.1–M5.5 Lifecycle, Integrity & Continuity:** Immutable `session.json` frozen baseline keeps active stories reproducible even if source packs are edited/deleted. Two-phase per-session locking guards turn generation and regeneration; `idempotencyKey` prevents duplicate turns and regenerations; `historyRevision` + `activeLastTurnId` + `expectedLastSeq` prevent race overwrites and stale mid-flight commits; `validateAndApplyStateDelta()` enforces server-owned state; `reconstructStateFromHistory()` deterministically replays baseline + active turns + logged `state_correction` records so `regenerateLastTurn()` computes `S'(n) = apply(S(n-1), delta(T'(n)))` cleanly; replacement turns commit atomically via `replacesTurnId` before `turn_superseded` and `summary_invalidated` markers; `filterValidSummaries()` prevents obsolete summaries covering superseded turns from entering prompts or surviving restarts; `parseNarrativeTurnOutput()` provides safe prose-only fallback (D3).
 - **Session API:** `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/:sessionId`, `POST /api/sessions/:sessionId/{opening,turns,turns/regenerate,summarize}` (only `/api/exports*` remains `501 NOT_IMPLEMENTED` for M7).
 
-## 5. M3 Integration Hardening (`characters/`)
+## 6. M3 Integration Hardening (`characters/`)
 - **F5 Stable Discovery (`characters/discovery.js`):** Composite source hash IDs (`canonicalSha256([doc.id, sec.id, normName])` / `[doc.id, sectionKey, normName]`) replace global counters. Stale `resolutions[]` referencing deleted/renamed candidates surface as `staleResolutions[]` (`needs_review`).
 - **Two-Phase Locking (M-03):** `generateIntegration()` and generated `reviseIntegration()` capture an immutable snapshot in Phase 1, release `withPackLock(packId)`, call the provider, then reacquire the lock in Phase 2 to verify pack, character, lineage, pending sibling, and `canonSnapshotHash`.
 - **Canonical Snapshot Hash (M-01):** `computeCanonSnapshotHash()` uses `utils/canonical-json.js` over an explicit manifest including `promptVersion`. Enforced on generation commit, approval, and `createSessionDraft()`.
@@ -39,9 +39,9 @@
 - **Deferred Approved-Parent Supersession (L-01):** Approved parents stay `approved` while replacement children are `pending_review` (max 1 pending child per chain). Approving the child supersedes the parent atomically inside the single `.integrations.json` file write.
 - **F3 Deletion & Orphan Cleanup:** Pack-first unlink in `NarrativeStore.deletePack()` + idempotent `CharactersStore.cleanupForDeletedPack()` + startup `reconcileOrphans()` (also cleans abandoned `.tmp` files).
 
-## 6. Key M4 API Routes
+## 7. Key M4 API Routes
 - `GET /api/vault/status`, `POST /api/vault/{create,unlock,lock,change-master-secret,rotate-dek,restore}`, `PATCH /api/vault/settings`
 - `POST /api/vault/credentials`, `PUT /api/vault/credentials/:id`, `DELETE /api/vault/credentials/:id?confirm=true`
 - `GET /api/providers`, `PUT /api/providers/active`, `PUT /api/providers/:providerId/{config,active-credential}`, `GET /api/providers/:providerId/models`, `POST /api/providers/:providerId/test`
 - `POST /api/characters/:packId/integrations/{generate,:id/revise}` (with HTTP disconnect `AbortController`)
-- `GET/POST /api/{sessions,exports}*` → explicit `501 NOT_IMPLEMENTED`
+- `GET/POST /api/exports*` → explicit `501 NOT_IMPLEMENTED` (M7)

@@ -1,30 +1,29 @@
-# Gargantuan — M4.2 Implementation Plan
-## Provider Configuration, Local Provider & Automatic Model Discovery
+# Gargantuan — Current Implementation Status & Plan (M1–M5.5)
 
-**Baseline:** `main` @ `a4c4c36471ae4893b3e364e80ee0a8162662c3dc` (M4.1 complete, `88/88` tests PASS, `0` runtime deps).
+**Project:** Gargantuan — The Story Teller  
+**Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller  
+**Runtime:** Node.js `>=22` ESM (verified on `v26.15.1`), **0 runtime dependencies**, vanilla HTML/CSS/JS, loopback HTTP (`127.0.0.1:4310`).
 
-## Minimal Integration Points
-1. **Endpoint Validator (`providers/endpoint-validator.js`):**
-   - Split policies by `endpointScope`: `'public_custom'` (HTTPS only, blocks loopback/private/link-local/embedded creds/query/hash) vs `'local'` (HTTP or HTTPS allowed strictly for loopback, plus private LAN when `allowLan: true`; public HTTP always rejected).
-   - Add Anthropic Messages path normalizer (`normalizeAnthropicBaseUrl`, `buildAnthropicMessagesUrl`, `buildAnthropicModelsUrl`) avoiding `/v1/v1/messages`.
-   - Add Ollama base URL normalizer (`buildOllamaChatUrl`, `buildOllamaTagsUrl`).
-2. **Protocol Adapters:**
-   - `providers/adapters/anthropic.js` — accept optional `fixedBaseUrl: null` so the same native Anthropic Messages implementation powers both `anthropic` (official fixed URL) and `anthropic_compatible` (custom HTTPS gateway). Zero OpenAI translation.
-   - `providers/adapters/ollama.js` *(new)* — native Ollama API (`GET /api/tags`, `POST /api/chat`, `stream: false`, timeout/abort, clear unreachable errors).
-   - `providers/adapters/openai-compatible.js` — accept `endpointScope` (`'public_custom' | 'local'`), `allowLan`, and optional `apiKey` (omit `Authorization` header when no key is supplied for local servers).
-3. **Registry, Vault & Config Migration:**
-   - `providers/registry.js` — register all 9 providers with explicit `category` (`official | custom | local`), `protocol`, `endpointScope`, `requiresBaseUrl`, `apiKeyOptional`.
-   - `vault/envelope.js` — add `anthropic_compatible`, `ollama`, `local_openai_compatible` to `SUPPORTED_PROVIDERS` (no re-encryption, zero vault version change).
-   - `providers/batch-parser.js` — add aliases for custom Anthropic, Ollama, and local OpenAI-compatible.
-   - `providers/config-store.js` — idempotent `1.1.0 → 1.2.0` migration preserving all existing M4/M4.1 configs, pools, active credentials, selection modes, and model IDs; add `allowLan: false` for local providers.
-4. **Orchestrator (`providers/orchestrator.js`):**
-   - Allow `local` providers with `apiKeyOptional: true` to discover models, health-check, and generate without requiring vault unlock or an API key (optionally attaching key when configured + unlocked).
-   - Add in-flight discovery deduplication + bounded 30s cache (no aggressive polling).
-   - Return normalized `{ id, name? }` models without fabricating unavailable metadata.
-   - Expose clear discovery error codes (`AUTH_FAILED`, `ENDPOINT_UNREACHABLE`, `RATE_LIMITED`, `DISCOVERY_UNSUPPORTED`, etc.).
-5. **Searchable Model Selector & Grouped AI Settings UI (`ui/js/views/ai-settings.js`, `ui/styles/components.css`, `ui/i18n/{en,id}.json`):**
-   - Group providers into Official / Custom Endpoints / Local Providers.
-   - Add `allowLan` checkbox on local providers.
-   - Replace plain text-only model input + 8-chip limit with a real keyboard-accessible **searchable model selector** showing the complete discovered list, automatic trigger when config becomes usable, refresh button, all status states, preserved selection on error, and manual fallback input.
-6. **Tests & Verification:**
-   - `tests/unit/m42.test.js` & `tests/integration/m42.test.js` (mocked fetch only, zero live API calls) + full M1–M4.1 regression + live Chrome desktop/mobile EN/ID dark/light check + `M4.2_REPORT.md` + focused commit.
+## Completed Milestones
+| Milestone | Scope | Key Local Checkpoints |
+|-----------|-------|-----------------------|
+| **M1** | Foundation: loopback HTTP server, security headers, atomic/JSONL storage, EN/ID shell, themes | `d79c654` |
+| **M2 / v3.1** | Narrative Pack `1.1.0`, multi-document `.txt`/`.md` lossless sidecars, preview/confirm SHA-256, read leases & GC | `3c37c83`, `9b36051`, `b52db00` |
+| **M3** | Deterministic Character Integration Engine, identity resolution, approval state machine, `SessionInitDraft` | `29ed310` |
+| **M4** | Encrypted Credential Vault (scrypt, DEK/HKDF, AES-256-GCM, `manifestMac`), Groq & Gemini adapters, F1–F6 / M-01..M-05 | `2f2206d` |
+| **M4.1** | BYOK completion: batch API-key import, credential pools, automatic rotation, OpenAI/OpenRouter/Anthropic/OpenAI-compatible | `a4c4c36` |
+| **M4.2** | Custom Anthropic Messages-compatible endpoint, local Ollama & OpenAI-compatible providers, searchable model discovery (`1.2.0`) | `cc7b67a` |
+| **M4.2.1** | Request-scoped DNS-pinned `providers/safe-http.js` SSRF hardening & Anthropic connectivity semantics | `c6cfa1a` |
+| **M5.0–M5.4** | Task-neutral `executeStructured()`, document excerpts, persistent story sessions (`turns.jsonl`/`summaries.jsonl`), `SAY`/`DO`/`EVENT`/`FREEFORM`, `#gameplay` UI, continuity summarization, composer fix | `0119226`, `ba1548c`, `35b254c`, `50a8425`, `e0d7e3b`, `baa98eb` |
+| **M5.5** | Narrative integrity hotfix: exact `S(n-1)` regeneration rollback, single-record `replacesTurnId` commit, continuity summary invalidation, `historyRevision` concurrency guards, `CharactersStore` shallow-copy fix, legacy recovery | *(current branch)* |
+
+## M5.5 Architectural Changes
+1. **Deterministic State Reconstruction (`sessions/schema.js`):** Added `reconstructStateFromHistory()` replaying immutable `session.json` baseline + ordered active `turn` and `state_correction` records; added `historyRevision` and `activeLastTurnId` to state and metadata.
+2. **Single-Record Atomic Commit & Recovery (`storage/sessions-store.js`):** `computeTurnHistory()` treats replacement `turn` records carrying `replacesTurnId` as the atomic commit point; `turn_superseded` without an existing replacement never drops the last turn; `regen_intent` is ignored for state/active turns; `loadAndReconcile()` deterministically rebuilds state when lag/supersession/revision mismatch occurs.
+3. **Continuity Summary Invalidation (`storage/sessions-store.js`, `sessions/service.js`):** `filterValidSummaries()` checks explicit `summary_invalidated` markers, `provenance.turnIds` membership in `activeTurns`, and legacy `coveredSeqRange.endSeq`. Invalidated summaries never enter prompts and persist across restarts.
+4. **Concurrency & Compatibility (`sessions/service.js`, `server/index.js`, `storage/characters-store.js`):** Regeneration accepts optional `{ idempotencyKey, expectedLastSeq }` (empty POST preserved), re-checks `archived`, `historyRevision`, and `activeLastTurnId` in Phase 2, persists manual state edits as `state_correction` records, and fixes shared default array mutation in `CharactersStore`.
+
+## Deferred / Not Yet Implemented (Out of M5.5 Scope)
+- **M6** (not started / not authorized in M5.5).
+- **M7** (portable secret-free export/re-import, backup/restore, and Response Previewer — `/api/exports*` returns `501 NOT_IMPLEMENTED`).
+- Streaming tokens, branching timelines, and semantic/vector retrieval remain deferred.

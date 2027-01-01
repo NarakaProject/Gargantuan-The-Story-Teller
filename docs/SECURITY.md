@@ -1,6 +1,6 @@
 # Security Policy & Architecture
 
-## 1. Active Protections (M1–M4)
+## 1. Active Protections (M1–M5.5)
 - **Loopback-only HTTP server** (`127.0.0.1`, `::1`, `localhost`), `Host`/`Origin`/`Sec-Fetch-Site` validation, strict CSP (`connect-src 'self'`, `script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `CORP: same-origin`, `Cache-Control: no-store` on API JSON.
 - **Credential Vault (M4):**
   - Async `crypto.scrypt` (`N=131072`, `r=8`, `p=1`, `maxmem=320 MiB`, strict bounds before KDF execution).
@@ -13,10 +13,11 @@
   - Official providers use fixed HTTPS origins; custom public endpoints require HTTPS with DNS resolution validation and request-scoped socket pinning (`providers/safe-http.js`, `agent: false`, TLS SNI + `rejectUnauthorized: true`, blocking loopback/LAN/metadata/WHATWG IPv4-mapped IPv6); local providers permit loopback HTTP and gate private LAN behind explicit `allowLan: true` while always blocking metadata and public HTTP.
   - `redirect: "error"`, header-only auth (never query strings), streamed decompressed `256 KiB` response cap, fatal UTF-8 decode, no raw upstream error bodies leaked.
   - Prompt trust boundary separates system instructions from `UNTRUSTED_NARRATIVE_DATA` / `UNTRUSTED_SESSION_HISTORY`. Zero tools or autonomous execution.
-- **Story Session Isolation (M5):**
+- **Story Session Isolation & Integrity (M5–M5.5):**
   - Immutable frozen baseline (`session.json`) separated from mutable `metadata.json`, authoritative `state.json`, and checksummed append-only `turns.jsonl` / `summaries.jsonl`.
   - Generated narrative content and learned character knowledge never overwrite source Narrative Packs or approved character definitions.
   - Proposed state deltas are strictly validated and filtered (`validateAndApplyStateDelta()`); forbidden prototype keys are rejected; malformed prose falls back safely without mutating state.
+  - Single-record `replacesTurnId` regeneration commit, `reconstructStateFromHistory()` rollback to exact `S(n-1)`, `historyRevision` + `activeLastTurnId` concurrency guards, mid-flight `archived` rejection, and `summary_invalidated` / provenance filtering prevent stale or superseded narrative effects from contaminating active state or prompts.
 - **Authoritative State Ownership (M3/M4):**
   - Server owns `chainId`, `parentIntegrationId`, `revision`, `origin`, `epistemicStatus`, `state`, and `canonSnapshotHash`.
   - Model outputs remain `pending_review` / `unresolved` proposals requiring explicit approval.

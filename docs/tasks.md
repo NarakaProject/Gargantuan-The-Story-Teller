@@ -30,3 +30,12 @@
 - [x] M5.4: Continuity summarizer, opt-in auto-summarize & 21-step E2E test (`50a8425`)
 - [x] M5.3: Reading-first `#gameplay` UI, state drawer & session resume (`e0d7e3b`)
 - [x] Live Chrome verification, composer textarea/disabled fix, docs update & public push (`115/115` PASS)
+
+## M5.5 — Narrative Integrity Hotfix & Acceptance Audit
+- [x] M5.5.1: Exact pre-turn `S(n-1)` regeneration rollback via `reconstructStateFromHistory()` + logged `state_correction` records
+- [x] M5.5.2: Single-record atomic `replacesTurnId` commit order + deterministic `loadAndReconcile()` crash recovery across all interruption points
+- [x] M5.5.3: Continuity summary invalidation (`summary_invalidated` + provenance turn ID check + legacy range check) & prompt exclusion
+- [x] M5.5.4: `historyRevision` + `activeLastTurnId` concurrency guards, regeneration `idempotencyKey`, mid-flight archive rejection & `CharactersStore` shallow-copy fix
+- [x] M5.5.5: Pre-M5.5 legacy session compatibility & migration recovery verification
+- [x] M5.5.6: Synchronize `README.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/implementation_plan.md`, `docs/tasks.md`, `docs/M5_REPORT.md`, and add `docs/M5.5_REPORT.md`
+- [x] M5.5.7: Full automated (`126/126`) + live Chrome verification (`7/7`), coherent commits, and clean public push

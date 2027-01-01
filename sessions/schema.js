@@ -168,6 +168,8 @@ export function buildInitialMetadata({ sessionId, title, baseline, autoSummarize
     autoSummarizeInterval: safeInterval,
     turnCount: 0,
     lastSeq: 0,
+    historyRevision: 0,
+    activeLastTurnId: null,
     lastSummarizedSeq: 0,
     lastTurnAt: null,
     lastSummaryAt: null,
@@ -200,6 +202,8 @@ export function buildInitialStoryState(baseline) {
     sessionId: baseline.sessionId,
     turnCount: 0,
     lastSeq: 0,
+    historyRevision: 0,
+    activeLastTurnId: null,
     currentScene: cleanStoryText(initialSit, 600),
     currentLocation: cleanStoryText(startingPos, 200),
     presentCharacters: [baseline.frozenCharacter.displayName].filter(Boolean),
@@ -416,7 +420,7 @@ export function validateAndApplyStateDelta(currentState, delta, meta = {}) {
   if (meta.source === 'manual_correction' && Object.keys(applied).length > 0) {
     if (!Array.isArray(next.manualCorrections)) next.manualCorrections = [];
     next.manualCorrections.push({
-      ts: new Date().toISOString(),
+      ts: typeof meta.ts === 'string' ? meta.ts : new Date().toISOString(),
       reason: cleanStoryText(meta.reason || 'Manual state edit by player.', 240),
       fields: Object.keys(applied)
     });
@@ -425,6 +429,68 @@ export function validateAndApplyStateDelta(currentState, delta, meta = {}) {
     }
   }
 
-  next.updatedAt = new Date().toISOString();
+  next.updatedAt = typeof meta.ts === 'string' ? meta.ts : new Date().toISOString();
   return { nextState: next, appliedDelta: applied, warnings };
+}
+
+/**
+ * Deterministically reconstruct authoritative story state S(k) by replaying the
+ * immutable frozen baseline plus ordered active turns and logged state_correction records.
+ *
+ * Guarantees S'(n) = apply(S(n-1), delta(T'(n))) on regeneration and deterministic crash recovery.
+ *
+ * @param {Record<string, any>} baseline
+ * @param {Record<string, any>[]} replayableRecords - active turn and state_correction records
+ * @param {{ lastSeq?: number, historyRevision?: number, activeLastTurnId?: string | null, updatedAt?: string }} [options]
+ * @returns {Record<string, any>}
+ */
+export function reconstructStateFromHistory(baseline, replayableRecords = [], options = {}) {
+  let state = buildInitialStoryState(baseline);
+  const ordered = [...replayableRecords]
+    .filter((r) => r && typeof r === 'object')
+    .sort((a, b) => (Number.isInteger(a.seq) ? a.seq : 0) - (Number.isInteger(b.seq) ? b.seq : 0));
+
+  let activeTurnCount = 0;
+  let correctionCount = 0;
+  let lastAppliedSeq = 0;
+  let lastTurnId = null;
+  let lastTs = baseline.createdAt || new Date().toISOString();
+
+  for (const rec of ordered) {
+    const isCorrection = rec.recordType === 'state_correction';
+    const isTurn = rec.recordType === 'turn' || !rec.recordType;
+    if (!isCorrection && !isTurn) continue;
+
+    if (rec.appliedStateDelta && typeof rec.appliedStateDelta === 'object' && Object.keys(rec.appliedStateDelta).length > 0) {
+      const applied = validateAndApplyStateDelta(state, rec.appliedStateDelta, {
+        seq: Number.isInteger(rec.seq) ? rec.seq : lastAppliedSeq,
+        source: isCorrection ? 'manual_correction' : 'turn_delta',
+        reason: isCorrection ? rec.reason : undefined,
+        ts: rec.ts
+      });
+      state = applied.nextState;
+    }
+
+    if (Number.isInteger(rec.seq) && rec.seq > lastAppliedSeq) {
+      lastAppliedSeq = rec.seq;
+    }
+    if (typeof rec.ts === 'string') {
+      lastTs = rec.ts;
+    }
+    if (isCorrection) {
+      correctionCount += 1;
+    } else {
+      activeTurnCount += 1;
+      if (typeof rec.turnId === 'string') lastTurnId = rec.turnId;
+    }
+  }
+
+  state.turnCount = activeTurnCount;
+  state.lastSeq = Number.isInteger(options.lastSeq) ? options.lastSeq : lastAppliedSeq;
+  state.historyRevision = Number.isInteger(options.historyRevision)
+    ? options.historyRevision
+    : activeTurnCount + correctionCount;
+  state.activeLastTurnId = options.activeLastTurnId !== undefined ? options.activeLastTurnId : lastTurnId;
+  state.updatedAt = typeof options.updatedAt === 'string' ? options.updatedAt : lastTs;
+  return state;
 }

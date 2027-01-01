@@ -14,6 +14,7 @@ import {
   buildInitialStoryState,
   clampPromptBudget,
   cleanStoryText,
+  reconstructStateFromHistory,
   validateAndApplyStateDelta
 } from './schema.js';
 import { parseNarrativeTurnOutput } from './turn-parser.js';
@@ -188,6 +189,8 @@ export class SessionsService {
       turns: page,
       totalTurns: loaded.activeTurns.length,
       summaries: loaded.summaries,
+      invalidatedSummariesCount: loaded.invalidatedSummaries.length,
+      historyRevision: loaded.historyRevision,
       recovered: loaded.recovered,
       warnings: loaded.warnings
     };
@@ -234,12 +237,32 @@ export class SessionsService {
 
       let nextState = loaded.state;
       let appliedWarnings = [];
+      let nextHistoryRevision = loaded.historyRevision;
       if (patch.stateCorrection && typeof patch.stateCorrection === 'object') {
+        const reason = typeof patch.correctionReason === 'string' ? patch.correctionReason : 'Manual edit by player.';
         const res = validateAndApplyStateDelta(loaded.state, patch.stateCorrection, {
-          seq: loaded.lastSeq,
+          seq: loaded.lastSeq + 1,
           source: 'manual_correction',
-          reason: typeof patch.correctionReason === 'string' ? patch.correctionReason : 'Manual edit by player.'
+          reason
         });
+        if (Object.keys(res.appliedDelta).length > 0) {
+          const corrRecord = await this.sessionsStore.appendTurn(sessionId, {
+            schemaVersion: TURN_SCHEMA_VERSION,
+            recordType: 'state_correction',
+            appliedStateDelta: res.appliedDelta,
+            reason: cleanStoryText(reason, 240)
+          });
+          nextHistoryRevision = loaded.historyRevision + 1;
+          res.nextState.lastSeq = corrRecord.seq;
+          res.nextState.turnCount = loaded.activeTurns.length;
+          res.nextState.historyRevision = nextHistoryRevision;
+          res.nextState.activeLastTurnId = loaded.activeLastTurnId;
+          nextMeta.lastSeq = corrRecord.seq;
+          nextMeta.turnCount = loaded.activeTurns.length;
+          nextMeta.historyRevision = nextHistoryRevision;
+          nextMeta.activeLastTurnId = loaded.activeLastTurnId;
+          metaChanged = true;
+        }
         nextState = await this.sessionsStore.writeState(sessionId, res.nextState);
         appliedWarnings = res.warnings;
       }
@@ -342,12 +365,16 @@ export class SessionsService {
         });
         deltaRes.nextState.lastSeq = turnRecord.seq;
         deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+        deltaRes.nextState.historyRevision = loaded.historyRevision + 1;
+        deltaRes.nextState.activeLastTurnId = turnRecord.turnId;
         const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
         const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
           ...loaded.metadata,
           openingGenerated: true,
           turnCount: nextState.turnCount,
           lastSeq: turnRecord.seq,
+          historyRevision: loaded.historyRevision + 1,
+          activeLastTurnId: turnRecord.turnId,
           lastTurnAt: turnRecord.ts
         });
         return { completed: true, deduplicated: false, turn: turnRecord, state: nextState, metadata: nextMeta };
@@ -390,6 +417,9 @@ export class SessionsService {
     return this.sessionsStore.withSessionLock(sessionId, async () => {
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Cannot start an opening scene in an archived session.');
+      }
       const existing = loaded.activeTurns.find((t) => t.mode === 'opening' || t.idempotencyKey === idempotencyKey);
       if (existing) {
         return { turn: existing, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
@@ -426,12 +456,16 @@ export class SessionsService {
 
       deltaRes.nextState.lastSeq = turnRecord.seq;
       deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+      deltaRes.nextState.historyRevision = loaded.historyRevision + 1;
+      deltaRes.nextState.activeLastTurnId = turnRecord.turnId;
       const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
       const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
         ...loaded.metadata,
         openingGenerated: true,
         turnCount: nextState.turnCount,
         lastSeq: turnRecord.seq,
+        historyRevision: loaded.historyRevision + 1,
+        activeLastTurnId: turnRecord.turnId,
         lastTurnAt: turnRecord.ts
       });
 
@@ -466,7 +500,8 @@ export class SessionsService {
       if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
 
-      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey);
+      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey) ||
+        loaded.rawTurns.find((t) => (t.recordType === 'turn' || !t.recordType) && t.idempotencyKey === idempotencyKey);
       if (dup) {
         return { deduplicated: true, turn: dup, state: loaded.state, metadata: loaded.metadata };
       }
@@ -501,6 +536,8 @@ export class SessionsService {
       return {
         deduplicated: false,
         capturedLastSeq: loaded.lastSeq,
+        capturedHistoryRevision: loaded.historyRevision,
+        capturedActiveLastTurnId: loaded.activeLastTurnId,
         prompt
       };
     });
@@ -524,11 +561,18 @@ export class SessionsService {
     const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
-      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey);
+      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey) ||
+        loaded.rawTurns.find((t) => (t.recordType === 'turn' || !t.recordType) && t.idempotencyKey === idempotencyKey);
       if (dup) {
         return { turn: dup, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
       }
-      if (loaded.lastSeq !== phase1.capturedLastSeq) {
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Session was archived while generating this turn.');
+      }
+      if (
+        loaded.historyRevision !== phase1.capturedHistoryRevision ||
+        loaded.activeLastTurnId !== phase1.capturedActiveLastTurnId
+      ) {
         throw makeError(409, 'SEQUENCE_CONFLICT', 'Session changed while generating this turn. Retry with current state.');
       }
 
@@ -564,11 +608,15 @@ export class SessionsService {
 
       deltaRes.nextState.lastSeq = turnRecord.seq;
       deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+      deltaRes.nextState.historyRevision = loaded.historyRevision + 1;
+      deltaRes.nextState.activeLastTurnId = turnRecord.turnId;
       const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
       const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
         ...loaded.metadata,
         turnCount: nextState.turnCount,
         lastSeq: turnRecord.seq,
+        historyRevision: loaded.historyRevision + 1,
+        activeLastTurnId: turnRecord.turnId,
         lastTurnAt: turnRecord.ts
       });
 
@@ -597,34 +645,114 @@ export class SessionsService {
   }
 
   /**
-   * Regenerate the latest active turn while preserving the superseded turn in turns.jsonl.
+   * Regenerate the latest active turn against exact pre-turn state S(n-1), committing
+   * the replacement turn with `replacesTurnId` as the single atomic commit point before
+   * appending `turn_superseded` and invalidating any affected continuity summaries (M5.5).
+   *
+   * @param {string} sessionId
+   * @param {AbortSignal | { idempotencyKey?: string, expectedLastSeq?: number, signal?: AbortSignal } | null} [optionsOrSignal]
    */
-  async regenerateLastTurn(sessionId, signal = null) {
+  async regenerateLastTurn(sessionId, optionsOrSignal = null) {
+    const isSignal = optionsOrSignal && typeof optionsOrSignal === 'object' && 'aborted' in optionsOrSignal;
+    const opts = isSignal ? { signal: optionsOrSignal } : (optionsOrSignal && typeof optionsOrSignal === 'object' ? optionsOrSignal : {});
+    const signal = opts.signal || null;
+    const expectedLastSeq = Number.isInteger(opts.expectedLastSeq) ? opts.expectedLastSeq : null;
+    const requestedKey = typeof opts.idempotencyKey === 'string' && opts.idempotencyKey.trim()
+      ? opts.idempotencyKey.trim().slice(0, 120)
+      : null;
+
     const phase1 = await this.sessionsStore.withSessionLock(sessionId, async () => {
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+
+      if (requestedKey) {
+        const existing = loaded.rawTurns.find(
+          (r) => r && (r.recordType === 'turn' || !r.recordType) && r.idempotencyKey === requestedKey
+        );
+        if (existing) {
+          return {
+            deduplicated: true,
+            turn: existing,
+            supersededTurnId: existing.replacesTurnId || existing.regeneratedFromTurnId || null,
+            state: loaded.state,
+            metadata: loaded.metadata,
+            invalidatedSummaryIds: []
+          };
+        }
+      }
+
       if (loaded.metadata.status === 'archived') {
         throw makeError(409, 'SESSION_ARCHIVED', 'Cannot regenerate turns in an archived session.');
       }
       if (loaded.activeTurns.length === 0) {
         throw makeError(400, 'NO_TURNS', 'No turn exists to regenerate.');
       }
-      const last = loaded.activeTurns[loaded.activeTurns.length - 1];
+      if (expectedLastSeq !== null && loaded.lastSeq !== expectedLastSeq) {
+        throw makeError(
+          409,
+          'SEQUENCE_CONFLICT',
+          `Session advanced from seq ${expectedLastSeq} to ${loaded.lastSeq}. Refresh before regenerating.`
+        );
+      }
+
+      const target = loaded.activeTurns[loaded.activeTurns.length - 1];
       const priorTurns = loaded.activeTurns.slice(0, -1);
-      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, loaded.state, last.playerInput || '');
+      // Match computeTurnHistory/reconstructStateFromHistory identically: drop only the target turn
+      // while preserving all prior active turns and explicit manual state_correction records.
+      const priorReplayable = loaded.replayableRecords.filter((r) => r.turnId !== target.turnId);
+      const preTurnState = reconstructStateFromHistory(loaded.baseline, priorReplayable);
+
+      // Exclude any continuity summary that covers the target turn being replaced.
+      const priorSummaries = loaded.summaries.filter((s) => {
+        if (Array.isArray(s.provenance?.turnIds) && s.provenance.turnIds.length > 0) {
+          return !s.provenance.turnIds.includes(target.turnId);
+        }
+        return !((s.coveredSeqRange?.endSeq || 0) >= target.seq);
+      });
+
+      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, preTurnState, target.playerInput || '');
       const prompt = buildNarrativePrompt({
         baseline: loaded.baseline,
-        state: loaded.state,
+        state: preTurnState,
         recentTurns: priorTurns,
-        summaries: loaded.summaries,
+        summaries: priorSummaries,
         excerpts,
-        mode: last.mode,
-        playerInput: last.playerInput || 'Begin the story with an engaging, playable opening scene.',
+        mode: target.mode,
+        playerInput: target.playerInput || 'Begin the story with an engaging, playable opening scene.',
         budgetBytes: loaded.baseline.config.promptBudgetBytes
       });
-      return { target: last, capturedLastSeq: loaded.lastSeq, prompt };
+
+      const idempotencyKey = requestedKey || `regen_${target.turnId}_${crypto.randomUUID().slice(0, 8)}`;
+
+      // Record diagnostic intent marker (ignored for active turns/state on recovery).
+      await this.sessionsStore.appendTurn(sessionId, {
+        recordType: 'regen_intent',
+        targetTurnId: target.turnId,
+        idempotencyKey,
+        reason: 'Regenerate requested by player.'
+      });
+
+      return {
+        deduplicated: false,
+        target,
+        idempotencyKey,
+        capturedHistoryRevision: loaded.historyRevision,
+        capturedActiveLastTurnId: target.turnId,
+        prompt
+      };
     });
+
+    if (phase1.deduplicated) {
+      return {
+        turn: phase1.turn,
+        supersededTurnId: phase1.supersededTurnId,
+        state: phase1.state,
+        metadata: phase1.metadata,
+        invalidatedSummaryIds: phase1.invalidatedSummaryIds,
+        deduplicated: true
+      };
+    }
 
     const orchestrator = this._requireProvider();
     const gen = await orchestrator.executeStructured({
@@ -638,26 +766,51 @@ export class SessionsService {
     return this.sessionsStore.withSessionLock(sessionId, async () => {
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
-      if (loaded.lastSeq !== phase1.capturedLastSeq) {
+
+      if (requestedKey) {
+        const existing = loaded.rawTurns.find(
+          (r) => r && (r.recordType === 'turn' || !r.recordType) && r.idempotencyKey === requestedKey
+        );
+        if (existing) {
+          return {
+            turn: existing,
+            supersededTurnId: existing.replacesTurnId || existing.regeneratedFromTurnId || null,
+            state: loaded.state,
+            metadata: loaded.metadata,
+            invalidatedSummaryIds: [],
+            deduplicated: true
+          };
+        }
+      }
+
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Session was archived while regenerating.');
+      }
+      if (
+        loaded.historyRevision !== phase1.capturedHistoryRevision ||
+        loaded.activeLastTurnId !== phase1.capturedActiveLastTurnId
+      ) {
         throw makeError(409, 'SEQUENCE_CONFLICT', 'Session changed while regenerating. Please retry.');
       }
 
-      await this.sessionsStore.appendTurn(sessionId, {
-        recordType: 'turn_superseded',
-        supersededTurnId: phase1.target.turnId,
-        reason: 'Regenerated by player.'
-      });
+      // Compute exact pre-turn state S(n-1) strictly without the superseded turn T(n).
+      const priorReplayable = loaded.replayableRecords.filter((r) => r.turnId !== phase1.target.turnId);
+      const preTurnState = reconstructStateFromHistory(loaded.baseline, priorReplayable);
 
-      const deltaRes = validateAndApplyStateDelta(loaded.state, gen.output.proposedStateDelta, {
-        seq: loaded.lastSeq + 2,
+      const replacementSeq = loaded.lastSeq + 1;
+      const deltaRes = validateAndApplyStateDelta(preTurnState, gen.output.proposedStateDelta, {
+        seq: replacementSeq,
         source: 'turn_delta'
       });
+
       const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      // SINGLE ATOMIC COMMIT POINT: write replacement turn carrying `replacesTurnId` FIRST.
       const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
         schemaVersion: TURN_SCHEMA_VERSION,
         recordType: 'turn',
         turnId,
-        idempotencyKey: `regen_${phase1.target.turnId}_${Date.now()}`,
+        idempotencyKey: phase1.idempotencyKey,
+        replacesTurnId: phase1.target.turnId,
         regeneratedFromTurnId: phase1.target.turnId,
         mode: phase1.target.mode,
         resolvedMode: phase1.target.mode === 'freeform' ? (gen.output.inferredMode || 'freeform') : phase1.target.mode,
@@ -678,17 +831,67 @@ export class SessionsService {
         }
       });
 
-      deltaRes.nextState.lastSeq = turnRecord.seq;
+      // Explicit audit supersession marker referencing the already-durable replacement.
+      const supersededRecord = await this.sessionsStore.appendTurn(sessionId, {
+        recordType: 'turn_superseded',
+        supersededTurnId: phase1.target.turnId,
+        replacementTurnId: turnRecord.turnId,
+        reason: 'Regenerated by player.'
+      });
+
+      // Invalidate any previously valid continuity summary that covered the superseded turn.
+      const invalidatedSummaryIds = loaded.summaries
+        .filter((s) => {
+          if (Array.isArray(s.provenance?.turnIds) && s.provenance.turnIds.length > 0) {
+            return s.provenance.turnIds.includes(phase1.target.turnId);
+          }
+          return (s.coveredSeqRange?.endSeq || 0) >= phase1.target.seq;
+        })
+        .map((s) => s.summaryId);
+
+      if (invalidatedSummaryIds.length > 0) {
+        await this.sessionsStore.appendSummary(sessionId, {
+          recordType: 'summary_invalidated',
+          sessionId,
+          invalidatedSummaryIds,
+          supersededTurnId: phase1.target.turnId,
+          replacementTurnId: turnRecord.turnId,
+          reason: 'Covered turn was regenerated.'
+        });
+      }
+
+      const remainingValidSummaries = loaded.summaries.filter((s) => !invalidatedSummaryIds.includes(s.summaryId));
+      const nextLastSummarizedSeq = remainingValidSummaries.reduce(
+        (max, s) => Math.max(max, Number.isInteger(s.coveredSeqRange?.endSeq) ? s.coveredSeqRange.endSeq : 0),
+        0
+      );
+      const nextLastSummaryAt = remainingValidSummaries[remainingValidSummaries.length - 1]?.ts || null;
+
+      const nextHistoryRevision = loaded.historyRevision + 1;
+      deltaRes.nextState.lastSeq = supersededRecord.seq;
       deltaRes.nextState.turnCount = loaded.activeTurns.length;
+      deltaRes.nextState.historyRevision = nextHistoryRevision;
+      deltaRes.nextState.activeLastTurnId = turnRecord.turnId;
       const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
       const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
         ...loaded.metadata,
         turnCount: nextState.turnCount,
-        lastSeq: turnRecord.seq,
-        lastTurnAt: turnRecord.ts
+        lastSeq: supersededRecord.seq,
+        historyRevision: nextHistoryRevision,
+        activeLastTurnId: turnRecord.turnId,
+        lastTurnAt: turnRecord.ts,
+        lastSummarizedSeq: nextLastSummarizedSeq,
+        lastSummaryAt: nextLastSummaryAt
       });
 
-      return { turn: turnRecord, supersededTurnId: phase1.target.turnId, state: nextState, metadata: nextMeta };
+      return {
+        turn: turnRecord,
+        supersededTurnId: phase1.target.turnId,
+        state: nextState,
+        metadata: nextMeta,
+        invalidatedSummaryIds,
+        deduplicated: false
+      };
     });
   }
 
@@ -735,6 +938,7 @@ export class SessionsService {
         },
         provenance: {
           turnIds: unsummarized.map((t) => t.turnId),
+          historyRevision: loaded.historyRevision,
           promptVersion: SUMMARY_PROMPT_VERSION,
           contextManifestHash: prompt.contextManifestHash
         }

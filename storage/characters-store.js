@@ -27,9 +27,9 @@ const OPEN_READ_FLAGS =
     ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW
     : fs.constants.O_RDONLY;
 
-const DEFAULT_CHARS_FILE = { schemaVersion: '1.0.0', packId: '', characters: [], resolutions: [], updatedAt: null };
-const DEFAULT_INTGS_FILE = { schemaVersion: '1.0.0', packId: '', integrations: [], updatedAt: null };
-const DEFAULT_DRAFTS_FILE = { schemaVersion: '1.0.0', packId: '', drafts: [], updatedAt: null };
+const makeDefaultCharsFile = (packId) => ({ schemaVersion: '1.0.0', packId, characters: [], resolutions: [], updatedAt: null });
+const makeDefaultIntgsFile = (packId) => ({ schemaVersion: '1.0.0', packId, integrations: [], updatedAt: null });
+const makeDefaultDraftsFile = (packId) => ({ schemaVersion: '1.0.0', packId, drafts: [], updatedAt: null });
 
 export class CharactersStore {
   /**
@@ -82,7 +82,7 @@ export class CharactersStore {
 
   async readCharactersFile(packId) {
     const filePath = await this.resolveFile(packId, '.json');
-    const res = await this.safeReadJson(filePath, { ...DEFAULT_CHARS_FILE, packId }, `characters store for "${packId}"`);
+    const res = await this.safeReadJson(filePath, makeDefaultCharsFile(packId), `characters store for "${packId}"`);
     if (!res.valid) {
       const err = new Error(res.error);
       err.statusCode = 422;
@@ -113,7 +113,7 @@ export class CharactersStore {
 
   async readIntegrationsFile(packId) {
     const filePath = await this.resolveFile(packId, '.integrations.json');
-    const res = await this.safeReadJson(filePath, { ...DEFAULT_INTGS_FILE, packId }, `integrations store for "${packId}"`);
+    const res = await this.safeReadJson(filePath, makeDefaultIntgsFile(packId), `integrations store for "${packId}"`);
     if (!res.valid) {
       const err = new Error(res.error);
       err.statusCode = 422;
@@ -142,7 +142,7 @@ export class CharactersStore {
 
   async readDraftsFile(packId) {
     const filePath = await this.resolveFile(packId, '.drafts.json');
-    const res = await this.safeReadJson(filePath, { ...DEFAULT_DRAFTS_FILE, packId }, `session drafts store for "${packId}"`);
+    const res = await this.safeReadJson(filePath, makeDefaultDraftsFile(packId), `session drafts store for "${packId}"`);
     if (!res.valid) {
       const err = new Error(res.error);
       err.statusCode = 422;

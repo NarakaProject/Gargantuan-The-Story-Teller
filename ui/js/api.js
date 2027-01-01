@@ -160,8 +160,8 @@ export const api = {
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/opening`, payload, options),
   submitSessionTurn: (sessionId, payload, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, payload, options),
-  regenerateLastTurn: (sessionId, options = {}) =>
-    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns/regenerate`, {}, options),
+  regenerateLastTurn: (sessionId, payload = {}, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns/regenerate`, payload, options),
   summarizeSession: (sessionId, payload = {}, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/summarize`, payload, options)
 };

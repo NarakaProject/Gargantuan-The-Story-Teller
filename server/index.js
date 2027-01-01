@@ -509,13 +509,19 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     }
   });
 
-  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/turns\/regenerate$/, async (_req, res, { requestId, params }) => {
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/turns\/regenerate$/, async (req, res, { requestId, params }) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const body = contentType.includes('application/json') ? await readJsonBody(req, 16 * 1024) : {};
     const reqAbort = new AbortController();
     const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
     res.once('close', onResClose);
     try {
-      const result = await sessionsService.regenerateLastTurn(params.sessionId, reqAbort.signal);
-      sendJson(res, 201, { ...result, requestId });
+      const result = await sessionsService.regenerateLastTurn(params.sessionId, {
+        idempotencyKey: body.idempotencyKey,
+        expectedLastSeq: body.expectedLastSeq,
+        signal: reqAbort.signal
+      });
+      sendJson(res, result.deduplicated ? 200 : 201, { ...result, requestId });
     } finally {
       res.removeListener('close', onResClose);
     }
