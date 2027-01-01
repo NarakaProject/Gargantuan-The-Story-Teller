@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { CharactersService } from '../characters/service.js';
 import { getNarrativeContext } from '../narratives/context-provider.js';
 import { NarrativeService } from '../narratives/service.js';
+import { parseBatchCredentials, sanitizeBatchPreview } from '../providers/batch-parser.js';
 import { ProviderConfigStore } from '../providers/config-store.js';
 import { ProviderOrchestrator } from '../providers/orchestrator.js';
 import { createLogger } from '../security/redactor.js';
@@ -501,6 +502,28 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     sendJson(res, 201, { credential, requestId });
   });
 
+  // M4.1 — Batch API-key import (preview never exposes plaintext; import persists atomically)
+  router.post('/api/vault/credentials/batch/preview', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, 64 * 1024);
+    const existingFps = vaultService.state === 'unlocked' ? vaultService.getExistingKeyFingerprints() : new Set();
+    const parsed = parseBatchCredentials(body.text, existingFps);
+    sendJson(res, 200, { preview: sanitizeBatchPreview(parsed), vaultUnlocked: vaultService.state === 'unlocked', requestId });
+  });
+
+  router.post('/api/vault/credentials/batch/import', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, 64 * 1024);
+    vaultService.requireUnlocked();
+    const existingFps = vaultService.getExistingKeyFingerprints();
+    const parsed = parseBatchCredentials(body.text, existingFps);
+    const result = await vaultService.batchAddCredentials(parsed.acceptedEntries);
+    sendJson(res, 201, {
+      imported: result.imported,
+      skippedDuplicates: result.skippedDuplicates,
+      preview: sanitizeBatchPreview(parsed),
+      requestId
+    });
+  });
+
   router.put(/^\/api\/vault\/credentials\/(?<credId>[^/]+)$/, async (req, res, { requestId, params }) => {
     const body = await readJsonBody(req, 16 * 1024);
     const credential = await vaultService.updateCredential(params.credId, {
@@ -576,6 +599,38 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     }
     await providerConfigStore.setActiveCredential(params.providerId, credId);
     sendJson(res, 200, { ...providerOrchestrator.getPublicOverview(), requestId });
+  });
+
+  router.put(/^\/api\/providers\/(?<providerId>[^/]+)\/selection-mode$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, 4 * 1024);
+    await providerConfigStore.updateProviderConfig(params.providerId, { selectionMode: body.selectionMode });
+    sendJson(res, 200, { ...providerOrchestrator.getPublicOverview(), requestId });
+  });
+
+  router.put(/^\/api\/providers\/(?<providerId>[^/]+)\/credential-state\/(?<credId>[^/]+)$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, 4 * 1024);
+    if (typeof body.enabled !== 'boolean') {
+      sendError(res, 400, 'INVALID_INPUT', 'enabled must be a boolean.', requestId);
+      return;
+    }
+    await providerConfigStore.setCredentialEnabled(params.credId, body.enabled);
+    sendJson(res, 200, { ...providerOrchestrator.getPublicOverview(), requestId });
+  });
+
+  router.post(/^\/api\/providers\/(?<providerId>[^/]+)\/credentials\/(?<credId>[^/]+)\/test$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, 4 * 1024);
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await providerOrchestrator.testCredential(params.providerId, params.credId, {
+        modelId: body.modelId,
+        signal: reqAbort.signal
+      });
+      sendJson(res, 200, { result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
   });
 
   router.get(/^\/api\/providers\/(?<providerId>[^/]+)\/models$/, async (_req, res, { requestId, params }) => {

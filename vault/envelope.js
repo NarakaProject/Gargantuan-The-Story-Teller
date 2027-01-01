@@ -19,7 +19,14 @@ const scryptAsync = promisify(crypto.scrypt);
 
 export const VAULT_FORMAT = 'gargantuan-vault';
 export const VAULT_VERSION = 1;
-export const SUPPORTED_PROVIDERS = Object.freeze(new Set(['groq', 'gemini']));
+export const SUPPORTED_PROVIDERS = Object.freeze(new Set([
+  'groq',
+  'gemini',
+  'openai',
+  'openrouter',
+  'anthropic',
+  'openai_compatible'
+]));
 export const KDF_MAXMEM_BYTES = 320 * 1024 * 1024; // 320 MiB hard ceiling
 export const KDF_ESTIMATED_LIMIT_BYTES = 300 * 1024 * 1024; // Headroom below maxmem
 export const MAX_MASTER_SECRET_BYTES = 1024;

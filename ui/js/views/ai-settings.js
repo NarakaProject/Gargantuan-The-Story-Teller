@@ -3,13 +3,14 @@ import { el, replaceChildren } from '../dom.js';
 import { t } from '../i18n.js';
 
 /**
- * M4 — AI Settings View (Credential Vault + Groq/Gemini Providers).
+ * M4.1 — AI Settings View (Encrypted Vault, Batch BYOK Import, Credential Pool & 6 Providers).
  * Security rules:
  * - Never persists master secrets or API keys in localStorage/sessionStorage/DOM attributes.
- * - Clears password/key input buffers from JS state immediately on submit.
- * - Never renders secrets post-save (suffix-only mask `****...xxxx` from server).
+ * - Clears plaintext secret inputs and batch paste buffers immediately on submit.
  * - Uses strictly `textContent` via el().
  */
+
+const PROVIDER_ORDER = ['groq', 'gemini', 'openai', 'openrouter', 'anthropic', 'openai_compatible'];
 
 export function createAiSettingsController({ showToast }) {
   const localState = {
@@ -19,19 +20,24 @@ export function createAiSettingsController({ showToast }) {
     submitting: false,
     vault: null,
     providersData: null,
-    // Ephemeral secret form inputs (cleared immediately after request)
+    // Ephemeral secret form inputs (cleared immediately after submit)
     masterSecretInput: '',
     autoLockInput: '15',
     credProviderId: 'groq',
     credLabel: '',
     credApiKey: '',
     confirmDeleteCredId: null,
+    // M4.1 batch import
+    batchText: '',
+    batchPreview: null,
+    batchReport: null,
     // Change master secret
     currentSecretInput: '',
     newSecretInput: '',
     // Model discovery & test status
     discoveredModels: {},
     testResults: {},
+    credTestResults: {},
     configDrafts: {}
   };
 
@@ -46,9 +52,13 @@ export function createAiSettingsController({ showToast }) {
     for (const p of providersData?.providers || []) {
       if (!localState.configDrafts[p.providerId]) {
         localState.configDrafts[p.providerId] = {
-          modelId: p.config.modelId,
+          modelId: p.config.modelId || '',
           temperature: String(p.config.temperature),
-          maxOutputTokens: String(p.config.maxOutputTokens)
+          maxOutputTokens: String(p.config.maxOutputTokens),
+          displayName: p.config.displayName || p.displayName || '',
+          baseUrl: p.config.baseUrl || '',
+          httpReferer: p.config.httpReferer || '',
+          xTitle: p.config.xTitle || ''
         };
       }
     }
@@ -116,6 +126,8 @@ export function createAiSettingsController({ showToast }) {
     localState.error = null;
     try {
       await api.lockVault();
+      localState.batchText = '';
+      localState.batchPreview = null;
       showToast(t('aiSettings.vaultLockedToast'));
       await refresh();
     } catch (err) {
@@ -157,6 +169,47 @@ export function createAiSettingsController({ showToast }) {
     }
   }
 
+  async function handleBatchPreview() {
+    if (!localState.batchText.trim()) return;
+    localState.error = null;
+    localState.batchReport = null;
+    try {
+      const res = await api.previewBatchCredentials(localState.batchText);
+      localState.batchPreview = res.preview;
+      renderCurrent();
+    } catch (err) {
+      localState.error = err.message || t('aiSettings.batchError');
+      renderCurrent();
+    }
+  }
+
+  async function handleBatchImport() {
+    const text = localState.batchText;
+    if (!text.trim()) return;
+    localState.error = null;
+    localState.submitting = true;
+    renderCurrent();
+    try {
+      const res = await api.importBatchCredentials(text);
+      // Clear plaintext batch buffer immediately after import!
+      localState.batchText = '';
+      localState.batchPreview = null;
+      localState.batchReport = {
+        importedCount: res.imported?.length || 0,
+        skippedCount: res.skippedDuplicates?.length || 0,
+        invalidCount: res.preview?.counts?.invalid || 0,
+        unsupportedCount: res.preview?.counts?.unsupported || 0
+      };
+      showToast(t('aiSettings.batchImportedToast'));
+      await refresh();
+    } catch (err) {
+      localState.error = err.message || t('aiSettings.batchError');
+    } finally {
+      localState.submitting = false;
+      renderCurrent();
+    }
+  }
+
   async function handleDeleteCredential(credId) {
     localState.error = null;
     try {
@@ -178,6 +231,29 @@ export function createAiSettingsController({ showToast }) {
       await refresh();
     } catch (err) {
       localState.error = err.message || t('aiSettings.providerError');
+      renderCurrent();
+    }
+  }
+
+  async function handleToggleCredentialEnabled(providerId, credId, enabled) {
+    localState.error = null;
+    try {
+      await api.setCredentialEnabled(providerId, credId, enabled);
+      await refresh();
+    } catch (err) {
+      localState.error = err.message || t('aiSettings.credError');
+      renderCurrent();
+    }
+  }
+
+  async function handleTestSingleCredential(providerId, credId) {
+    localState.error = null;
+    try {
+      const res = await api.testProviderCredential(providerId, credId);
+      localState.credTestResults[credId] = res.result;
+      await refresh();
+    } catch (err) {
+      localState.credTestResults[credId] = { ok: false, status: err.code || 'error', errorCode: err.code, latencyMs: 0 };
       renderCurrent();
     }
   }
@@ -229,16 +305,49 @@ export function createAiSettingsController({ showToast }) {
     }
   }
 
+  async function handleToggleProviderEnabled(providerId, enabled) {
+    localState.error = null;
+    try {
+      const updated = await api.updateProviderConfig(providerId, { enabled });
+      localState.providersData = updated;
+      renderCurrent();
+    } catch (err) {
+      localState.error = err.message || t('aiSettings.providerError');
+      renderCurrent();
+    }
+  }
+
+  async function handleSetSelectionMode(providerId, mode) {
+    localState.error = null;
+    try {
+      const updated = await api.setProviderSelectionMode(providerId, mode);
+      localState.providersData = updated;
+      renderCurrent();
+    } catch (err) {
+      localState.error = err.message || t('aiSettings.providerError');
+      renderCurrent();
+    }
+  }
+
   async function handleSaveProviderConfig(providerId) {
     const draft = localState.configDrafts[providerId];
     if (!draft) return;
     localState.error = null;
+    const payload = {
+      modelId: draft.modelId.trim(),
+      temperature: Number.parseFloat(draft.temperature),
+      maxOutputTokens: Number.parseInt(draft.maxOutputTokens, 10)
+    };
+    if (providerId === 'openai_compatible') {
+      payload.displayName = draft.displayName.trim();
+      payload.baseUrl = draft.baseUrl.trim();
+    }
+    if (providerId === 'openrouter') {
+      payload.httpReferer = draft.httpReferer.trim();
+      payload.xTitle = draft.xTitle.trim();
+    }
     try {
-      const updated = await api.updateProviderConfig(providerId, {
-        modelId: draft.modelId.trim(),
-        temperature: Number.parseFloat(draft.temperature),
-        maxOutputTokens: Number.parseInt(draft.maxOutputTokens, 10)
-      });
+      const updated = await api.updateProviderConfig(providerId, payload);
       localState.providersData = updated;
       showToast(t('aiSettings.providerSavedToast'));
       renderCurrent();
@@ -266,11 +375,54 @@ export function createAiSettingsController({ showToast }) {
     try {
       const res = await api.testProvider(providerId, { modelId: draft?.modelId?.trim() || undefined });
       localState.testResults[providerId] = res.result;
-      renderCurrent();
+      await refresh();
     } catch (err) {
       localState.testResults[providerId] = { ok: false, status: err.code || 'error', errorCode: err.code, latencyMs: 0 };
       renderCurrent();
     }
+  }
+
+  function renderBatchPreview(preview) {
+    const bucket = (titleKey, items, isError = false) => {
+      if (!items || items.length === 0) return null;
+      return el('div', { className: 'sub-card' }, [
+        el('strong', { text: `${t(titleKey)} (${items.length})` }),
+        el(
+          'ul',
+          { className: 'feature-list' },
+          items.map((it) =>
+            el('li', {
+              className: isError ? 'mono' : 'mono',
+              text: `L${it.line}: ${it.label ? `${it.label} ` : ''}${it.keyMask ? `[${it.keyMask}] ` : ''}${it.providerId ? `→ ${it.providerId} ` : ''}${it.reason ? `— ${it.reason}` : ''}`
+            })
+          )
+        )
+      ]);
+    };
+
+    return el('div', { className: 'preview-box', id: 'batch-preview-box' }, [
+      el('strong', { text: t('aiSettings.batchPreviewTitle') }),
+      bucket('aiSettings.batchValid', preview.valid),
+      bucket('aiSettings.batchDuplicateBatch', preview.duplicateInBatch, true),
+      bucket('aiSettings.batchDuplicateExisting', preview.duplicateExisting, true),
+      bucket('aiSettings.batchUnsupported', preview.unsupported, true),
+      bucket('aiSettings.batchInvalid', preview.invalid, true),
+      el('div', { className: 'button-row' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary',
+          disabled: localState.submitting || preview.counts.valid === 0,
+          text: `${t('aiSettings.batchImportBtn')} (${preview.counts.valid})`,
+          onClick: handleBatchImport
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary',
+          text: t('library.cancelBtn'),
+          onClick: () => { localState.batchPreview = null; renderCurrent(); }
+        })
+      ])
+    ]);
   }
 
   function renderVaultSection() {
@@ -398,25 +550,20 @@ export function createAiSettingsController({ showToast }) {
             onClick: handleAutoLockSave
           })
         ]),
-        // Add credential form
+        // Single credential form
         el('div', { className: 'preview-box' }, [
           el('strong', { text: t('aiSettings.addCredTitle') }),
-          el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.providerLabel') }, [
-            el('button', {
-              type: 'button',
-              className: 'segmented-btn',
-              'aria-pressed': localState.credProviderId === 'groq' ? 'true' : 'false',
-              text: 'Groq',
-              onClick: () => { localState.credProviderId = 'groq'; renderCurrent(); }
-            }),
-            el('button', {
-              type: 'button',
-              className: 'segmented-btn',
-              'aria-pressed': localState.credProviderId === 'gemini' ? 'true' : 'false',
-              text: 'Gemini',
-              onClick: () => { localState.credProviderId = 'gemini'; renderCurrent(); }
-            })
-          ]),
+          el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.providerLabel') },
+            PROVIDER_ORDER.map((pid) =>
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': localState.credProviderId === pid ? 'true' : 'false',
+                text: pid === 'openai_compatible' ? 'Custom' : pid === 'openrouter' ? 'OpenRouter' : pid === 'openai' ? 'OpenAI' : pid.charAt(0).toUpperCase() + pid.slice(1),
+                onClick: () => { localState.credProviderId = pid; renderCurrent(); }
+              })
+            )
+          ),
           el('div', { className: 'form-grid' }, [
             el('label', { className: 'form-field' }, [
               el('span', { className: 'info-label', text: t('aiSettings.credLabelLabel') }),
@@ -452,54 +599,36 @@ export function createAiSettingsController({ showToast }) {
             })
           ])
         ]),
-        // Stored credentials list
-        v.records.length === 0
-          ? el('p', { className: 'body-muted', text: t('aiSettings.noCredentials') })
-          : el(
-              'ul',
-              { className: 'pack-list' },
-              v.records.map((rec) => {
-                const prov = (localState.providersData?.providers || []).find((p) => p.providerId === rec.providerId);
-                const isActive = prov?.config?.activeCredentialId === rec.id;
-                const confirming = localState.confirmDeleteCredId === rec.id;
-                return el('li', { className: isActive ? 'pack-card is-active' : 'pack-card' }, [
-                  el('div', { className: 'pack-card-header' }, [
-                    el('strong', { text: rec.label }),
-                    el('span', { className: isActive ? 'active-badge' : 'tag-chip mono', text: `${rec.providerId} · ${rec.keyMask}` })
-                  ]),
-                  el('div', { className: 'button-row' }, [
-                    el('button', {
-                      type: 'button',
-                      className: isActive ? 'btn btn-secondary' : 'btn btn-primary',
-                      disabled: isActive,
-                      text: isActive ? t('aiSettings.activeCredBtn') : t('aiSettings.useCredBtn'),
-                      onClick: () => handleSetActiveCredential(rec.providerId, rec.id)
-                    }),
-                    !confirming
-                      ? el('button', {
-                          type: 'button',
-                          className: 'btn btn-danger-outline',
-                          text: t('library.deleteBtn'),
-                          onClick: () => { localState.confirmDeleteCredId = rec.id; renderCurrent(); }
-                        })
-                      : el('button', {
-                          type: 'button',
-                          className: 'btn btn-danger-outline',
-                          text: t('library.confirmDeleteBtn'),
-                          onClick: () => handleDeleteCredential(rec.id)
-                        }),
-                    confirming
-                      ? el('button', {
-                          type: 'button',
-                          className: 'btn btn-secondary',
-                          text: t('library.cancelBtn'),
-                          onClick: () => { localState.confirmDeleteCredId = null; renderCurrent(); }
-                        })
-                      : null
-                  ])
-                ]);
+        // M4.1 Batch API-Key Import
+        el('div', { className: 'preview-box', id: 'batch-import-panel' }, [
+          el('strong', { text: t('aiSettings.batchTitle') }),
+          el('p', { className: 'body-muted', text: t('aiSettings.batchDesc') }),
+          el('textarea', {
+            id: 'batch-keys-input',
+            name: 'batchKeys',
+            className: 'text-area mono',
+            rows: '5',
+            placeholder: 'Groq #1 | gsk_...\nGemini #1 | AIza...\nOpenAI | sk-...\nOpenRouter #1 | sk-or-...\nAnthropic #1 | sk-ant-...',
+            value: localState.batchText,
+            onInput: (e) => { localState.batchText = e.target.value; }
+          }),
+          el('div', { className: 'button-row' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary',
+              disabled: localState.submitting,
+              text: t('aiSettings.batchPreviewBtn'),
+              onClick: handleBatchPreview
+            })
+          ]),
+          localState.batchReport
+            ? el('div', {
+                className: 'notice-box mono',
+                text: `${t('aiSettings.batchReportPrefix')}: +${localState.batchReport.importedCount} imported · ${localState.batchReport.skippedCount} duplicate · ${localState.batchReport.invalidCount} invalid · ${localState.batchReport.unsupportedCount} unsupported`
               })
-            ),
+            : null,
+          localState.batchPreview ? renderBatchPreview(localState.batchPreview) : null
+        ]),
         // Change master secret
         el('div', { className: 'sub-card' }, [
           el('strong', { text: t('aiSettings.changeSecretTitle') }),
@@ -569,17 +698,101 @@ export function createAiSettingsController({ showToast }) {
       ),
       ...pd.providers.map((p) => {
         const draft = localState.configDrafts[p.providerId] || {
-          modelId: p.config.modelId,
+          modelId: p.config.modelId || '',
           temperature: String(p.config.temperature),
-          maxOutputTokens: String(p.config.maxOutputTokens)
+          maxOutputTokens: String(p.config.maxOutputTokens),
+          displayName: p.config.displayName || p.displayName || '',
+          baseUrl: p.config.baseUrl || '',
+          httpReferer: p.config.httpReferer || '',
+          xTitle: p.config.xTitle || ''
         };
         const models = localState.discoveredModels[p.providerId] || p.seedModels || [];
         const testRes = localState.testResults[p.providerId];
-        return el('div', { className: p.isActive ? 'pack-card is-active' : 'pack-card' }, [
+        return el('div', { className: p.isActive ? 'pack-card is-active' : 'pack-card', id: `provider-card-${p.providerId}` }, [
           el('div', { className: 'pack-card-header' }, [
-            el('strong', { text: p.displayName }),
-            el('span', { className: 'tag-chip mono', text: `${p.credentialStatus}${p.activeCredential ? ` · ${p.activeCredential.keyMask}` : ''}` })
+            el('strong', { text: `${p.displayName} (${p.adapterType})` }),
+            el('span', {
+              className: p.credentialStatus === 'ready' ? 'active-badge' : 'tag-chip mono',
+              text: `${p.enabled ? p.credentialStatus : 'disabled'} · ${p.eligibleCount}/${p.credentialCount}`
+            })
           ]),
+          el('div', { className: 'button-row' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary',
+              text: p.enabled ? t('aiSettings.disableProviderBtn') : t('aiSettings.enableProviderBtn'),
+              onClick: () => handleToggleProviderEnabled(p.providerId, !p.enabled)
+            }),
+            el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.selectionModeLabel') }, [
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': p.config.selectionMode === 'manual' ? 'true' : 'false',
+                text: t('aiSettings.modeManual'),
+                onClick: () => handleSetSelectionMode(p.providerId, 'manual')
+              }),
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': p.config.selectionMode === 'auto' ? 'true' : 'false',
+                text: t('aiSettings.modeAuto'),
+                onClick: () => handleSetSelectionMode(p.providerId, 'auto')
+              })
+            ])
+          ]),
+          p.requiresBaseUrl
+            ? el('div', { className: 'form-grid' }, [
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: t('aiSettings.displayNameLabel') }),
+                  el('input', {
+                    id: `name-${p.providerId}`,
+                    name: 'displayName',
+                    type: 'text',
+                    className: 'text-input',
+                    value: draft.displayName,
+                    onInput: (e) => { draft.displayName = e.target.value; }
+                  })
+                ]),
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: t('aiSettings.baseUrlLabel') }),
+                  el('input', {
+                    id: `baseurl-${p.providerId}`,
+                    name: 'baseUrl',
+                    type: 'url',
+                    className: 'text-input',
+                    placeholder: 'https://api.example.com/v1',
+                    value: draft.baseUrl,
+                    onInput: (e) => { draft.baseUrl = e.target.value; }
+                  })
+                ])
+              ])
+            : null,
+          p.supportsAttributionHeaders
+            ? el('div', { className: 'form-grid' }, [
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: 'HTTP-Referer (optional)' }),
+                  el('input', {
+                    id: `referer-${p.providerId}`,
+                    name: 'httpReferer',
+                    type: 'url',
+                    className: 'text-input',
+                    value: draft.httpReferer,
+                    onInput: (e) => { draft.httpReferer = e.target.value; }
+                  })
+                ]),
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: 'X-Title (optional)' }),
+                  el('input', {
+                    id: `xtitle-${p.providerId}`,
+                    name: 'xTitle',
+                    type: 'text',
+                    className: 'text-input',
+                    value: draft.xTitle,
+                    onInput: (e) => { draft.xTitle = e.target.value; }
+                  })
+                ])
+              ])
+            : null,
           el('div', { className: 'form-grid' }, [
             el('label', { className: 'form-field' }, [
               el('span', { className: 'info-label', text: t('aiSettings.modelIdLabel') }),
@@ -648,7 +861,7 @@ export function createAiSettingsController({ showToast }) {
             el('button', {
               type: 'button',
               className: 'btn btn-secondary',
-              disabled: localState.vault.state !== 'unlocked' || !p.config.activeCredentialId,
+              disabled: localState.vault.state !== 'unlocked' || p.credentialCount === 0,
               text: t('aiSettings.testBtn'),
               onClick: () => handleTestProvider(p.providerId)
             })
@@ -658,6 +871,71 @@ export function createAiSettingsController({ showToast }) {
                 className: testRes.ok ? 'notice-box mono' : 'error-banner mono',
                 text: `${testRes.ok ? 'OK' : 'FAIL'} · ${testRes.status} · ${testRes.latencyMs}ms${testRes.errorCode ? ` · ${testRes.errorCode}` : ''}`
               })
+            : null,
+          // Per-provider Credential Pool list (visible when vault unlocked)
+          localState.vault.state === 'unlocked' && p.credentials.length > 0
+            ? el(
+                'ul',
+                { className: 'pack-list' },
+                p.credentials.map((cred) => {
+                  const confirming = localState.confirmDeleteCredId === cred.id;
+                  const credRes = localState.credTestResults[cred.id];
+                  return el('li', { className: cred.isActive ? 'sub-card is-active' : 'sub-card' }, [
+                    el('div', { className: 'pack-card-header' }, [
+                      el('strong', { text: `${cred.label} (${cred.keyMask})` }),
+                      el('span', {
+                        className: cred.healthState === 'healthy' ? 'active-badge' : 'tag-chip mono',
+                        text: t(`aiSettings.health_${cred.healthState}`)
+                      })
+                    ]),
+                    el('div', { className: 'button-row' }, [
+                      el('button', {
+                        type: 'button',
+                        className: cred.isActive ? 'btn btn-secondary' : 'btn btn-primary',
+                        disabled: cred.isActive,
+                        text: cred.isActive ? t('aiSettings.activeCredBtn') : t('aiSettings.useCredBtn'),
+                        onClick: () => handleSetActiveCredential(p.providerId, cred.id)
+                      }),
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-secondary',
+                        text: cred.enabled ? t('aiSettings.disableCredBtn') : t('aiSettings.enableCredBtn'),
+                        onClick: () => handleToggleCredentialEnabled(p.providerId, cred.id, !cred.enabled)
+                      }),
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-secondary',
+                        text: t('aiSettings.checkHealthBtn'),
+                        onClick: () => handleTestSingleCredential(p.providerId, cred.id)
+                      }),
+                      !confirming
+                        ? el('button', {
+                            type: 'button',
+                            className: 'btn btn-danger-outline',
+                            text: t('library.deleteBtn'),
+                            onClick: () => { localState.confirmDeleteCredId = cred.id; renderCurrent(); }
+                          })
+                        : el('button', {
+                            type: 'button',
+                            className: 'btn btn-danger-outline',
+                            text: t('library.confirmDeleteBtn'),
+                            onClick: () => handleDeleteCredential(cred.id)
+                          }),
+                      confirming
+                        ? el('button', {
+                            type: 'button',
+                            className: 'btn btn-secondary',
+                            text: t('library.cancelBtn'),
+                            onClick: () => { localState.confirmDeleteCredId = null; renderCurrent(); }
+                          })
+                        : null
+                    ]),
+                    credRes
+                      ? el('span', { className: 'body-muted mono', text: `${credRes.ok ? 'OK' : 'FAIL'} · ${credRes.status} · ${credRes.latencyMs}ms` })
+                      : null
+                  ]);
+                })
+              )
             : null
         ]);
       })

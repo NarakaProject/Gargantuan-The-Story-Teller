@@ -127,6 +127,8 @@ export const api = {
   lockVault: () => request('POST', '/api/vault/lock', {}),
   updateVaultSettings: (payload) => request('PATCH', '/api/vault/settings', payload),
   addVaultCredential: (payload) => request('POST', '/api/vault/credentials', payload),
+  previewBatchCredentials: (text) => request('POST', '/api/vault/credentials/batch/preview', { text }),
+  importBatchCredentials: (text) => request('POST', '/api/vault/credentials/batch/import', { text }),
   updateVaultCredential: (credId, payload) => request('PUT', `/api/vault/credentials/${encodeURIComponent(credId)}`, payload),
   deleteVaultCredential: (credId) => request('DELETE', `/api/vault/credentials/${encodeURIComponent(credId)}?confirm=true`),
   changeMasterSecret: (payload) => request('POST', '/api/vault/change-master-secret', payload),
@@ -136,6 +138,12 @@ export const api = {
   updateProviderConfig: (providerId, payload) => request('PUT', `/api/providers/${encodeURIComponent(providerId)}/config`, payload),
   setActiveCredential: (providerId, credentialId) =>
     request('PUT', `/api/providers/${encodeURIComponent(providerId)}/active-credential`, { credentialId }),
+  setProviderSelectionMode: (providerId, selectionMode) =>
+    request('PUT', `/api/providers/${encodeURIComponent(providerId)}/selection-mode`, { selectionMode }),
+  setCredentialEnabled: (providerId, credId, enabled) =>
+    request('PUT', `/api/providers/${encodeURIComponent(providerId)}/credential-state/${encodeURIComponent(credId)}`, { enabled }),
+  testProviderCredential: (providerId, credId, payload = {}) =>
+    request('POST', `/api/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credId)}/test`, payload),
   listProviderModels: (providerId) => request('GET', `/api/providers/${encodeURIComponent(providerId)}/models`),
   testProvider: (providerId, payload = {}) => request('POST', `/api/providers/${encodeURIComponent(providerId)}/test`, payload)
 };

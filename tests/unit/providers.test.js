@@ -22,7 +22,7 @@ function makeJsonResponse(obj, { status = 200, headers = {} } = {}) {
 describe('M4 — Provider Registry, Prompt Builder & Adapters (Mocked Fetch)', () => {
   it('enforces closed registry and rejects unknown providers', () => {
     const ids = listProviderAdapters().map((a) => a.providerId).sort();
-    assert.deepEqual(ids, ['gemini', 'groq']);
+    assert.deepEqual(ids, ['anthropic', 'gemini', 'groq', 'openai', 'openai_compatible', 'openrouter']);
     assert.throws(() => getProviderAdapter('custom-evil'), (err) => err.code === 'PROVIDER_UNSUPPORTED');
   });
 

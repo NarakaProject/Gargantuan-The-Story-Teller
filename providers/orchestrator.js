@@ -1,5 +1,4 @@
 import {
-  MAX_ATTEMPTS,
   PER_ATTEMPT_TIMEOUT_MS,
   TOTAL_DEADLINE_MS,
   makeProviderError,
@@ -9,18 +8,16 @@ import { buildIntegrationPrompt } from './prompt-builder.js';
 import { getProviderAdapter, listProviderAdapters } from './registry.js';
 
 /**
- * Provider Orchestrator implementing M3's `IntegrationGenerationPort`.
- *
- * Guarantees:
- * - Zero credential leakage (keys decrypted strictly inside short-lived `withCredential` lease).
- * - Bounded concurrency semaphore (2 per provider, 4 global) with idempotent release.
- * - Combined AbortSignal (client disconnect + vault lock + shutdown + per-attempt/total deadlines).
- * - Conservative retry (max 2 attempts, transient 429/502/503/504/network only, zero retry on abort/401/400/bad JSON).
- * - Single explicit active credential per provider (F2; no silent pool fallback).
+ * Provider Orchestrator with Credential Pool, Deterministic Round-Robin Rotation,
+ * Health States, and Rate-Limit Cooldowns (M4.1).
  */
 
 const MAX_PER_PROVIDER = 2;
 const MAX_GLOBAL = 4;
+const MAX_POOL_ROTATION_ATTEMPTS = 3;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const MAX_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
+const TRANSIENT_COOLDOWN_MS = 30_000;
 
 function sleepWithAbort(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -60,17 +57,6 @@ function combineSignals(signals) {
 }
 
 export class ProviderOrchestrator {
-  /**
-   * @param {import('../vault/service.js').VaultService} vaultService
-   * @param {import('./config-store.js').ProviderConfigStore} configStore
-   * @param {{
-   *   logger?: any,
-   *   adapters?: Map<string, any>,
-   *   shutdownSignal?: AbortSignal,
-   *   attemptTimeoutMs?: number,
-   *   totalDeadlineMs?: number
-   * }} [options]
-   */
   constructor(vaultService, configStore, options = {}) {
     this.vaultService = vaultService;
     this.configStore = configStore;
@@ -79,24 +65,70 @@ export class ProviderOrchestrator {
     this.shutdownSignal = options.shutdownSignal || null;
     this.attemptTimeoutMs = options.attemptTimeoutMs ?? PER_ATTEMPT_TIMEOUT_MS;
     this.totalDeadlineMs = options.totalDeadlineMs ?? TOTAL_DEADLINE_MS;
+    this.now = options.now || (() => Date.now());
 
     this.globalInFlight = 0;
     this.providerInFlight = new Map();
+    this.selectionChain = Promise.resolve();
   }
 
-  /**
-   * True when vault is unlocked AND active provider has an existing active credential.
-   */
+  async withSelectionLock(fn) {
+    const prev = this.selectionChain;
+    let release;
+    const current = new Promise((resolve) => {
+      release = resolve;
+    });
+    this.selectionChain = prev.then(() => current);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  isCredentialEligible(meta, nowTs) {
+    if (!meta.enabled) return false;
+    if (meta.healthState === 'invalid') return false;
+    if (meta.cooldownUntil && meta.cooldownUntil > nowTs) return false;
+    return true;
+  }
+
+  getOrderedPoolCandidates(providerId, nowTs = this.now()) {
+    if (this.vaultService.state !== 'unlocked') return [];
+    const cfg = this.configStore.getSnapshot();
+    const pcfg = cfg.providers[providerId];
+    if (!pcfg || !pcfg.enabled) return [];
+
+    const vaultCreds = this.vaultService.listCredentials(providerId);
+    if (vaultCreds.length === 0) return [];
+
+    if (pcfg.selectionMode === 'manual') {
+      if (!pcfg.activeCredentialId) return [];
+      const chosen = vaultCreds.find((c) => c.id === pcfg.activeCredentialId);
+      if (!chosen) return [];
+      const meta = this.configStore.getCredentialMeta(chosen.id);
+      return this.isCredentialEligible(meta, nowTs) ? [chosen] : [];
+    }
+
+    // Automatic deterministic round-robin across eligible pool credentials
+    const eligible = vaultCreds
+      .slice()
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .filter((c) => this.isCredentialEligible(this.configStore.getCredentialMeta(c.id), nowTs));
+
+    if (eligible.length === 0) return [];
+    const start = pcfg.poolCursor % eligible.length;
+    return [...eligible.slice(start), ...eligible.slice(0, start)];
+  }
+
   isConfigured() {
     if (this.vaultService.state !== 'unlocked') return false;
     const cfg = this.configStore.getSnapshot();
-    const active = cfg.providers[cfg.activeProviderId];
-    if (!active || !active.activeCredentialId) return false;
-    try {
-      return Boolean(this.vaultService.getCredentialMeta(active.activeCredentialId));
-    } catch {
-      return false;
-    }
+    const pcfg = cfg.providers[cfg.activeProviderId];
+    if (!pcfg || !pcfg.enabled || !pcfg.modelId) return false;
+    if (cfg.activeProviderId === 'openai_compatible' && !pcfg.baseUrl) return false;
+    return this.getOrderedPoolCandidates(cfg.activeProviderId).length > 0;
   }
 
   acquirePermit(providerId) {
@@ -120,37 +152,67 @@ export class ProviderOrchestrator {
   getPublicOverview() {
     const cfg = this.configStore.getSnapshot();
     const vaultStatus = this.vaultService.state;
+    const nowTs = this.now();
+
     const providers = listProviderAdapters(this.customAdapters).map((adapter) => {
       const pid = adapter.providerId;
       const pcfg = cfg.providers[pid] || {};
+      const vaultCreds = vaultStatus === 'unlocked' ? this.vaultService.listCredentials(pid) : [];
+      const credentials = vaultCreds.map((c) => {
+        const m = this.configStore.getCredentialMeta(c.id);
+        const inCooldown = Boolean(m.cooldownUntil && m.cooldownUntil > nowTs);
+        const effectiveHealth = !m.enabled
+          ? 'disabled'
+          : inCooldown && m.healthState !== 'invalid'
+            ? m.healthState === 'temporarily_unavailable' ? 'temporarily_unavailable' : 'rate_limited'
+            : m.healthState;
+        return {
+          ...c,
+          enabled: m.enabled,
+          healthState: effectiveHealth,
+          rawHealthState: m.healthState,
+          lastSuccessAt: m.lastSuccessAt,
+          lastHealthCheckAt: m.lastHealthCheckAt,
+          consecutiveFailures: m.consecutiveFailures,
+          cooldownUntil: inCooldown ? new Date(m.cooldownUntil).toISOString() : null,
+          lastErrorCode: m.lastErrorCode,
+          isActive: pcfg.activeCredentialId === c.id
+        };
+      });
+
+      const eligibleCount = this.getOrderedPoolCandidates(pid, nowTs).length;
       let activeCredential = null;
       let credentialStatus = 'missing';
-      if (pcfg.activeCredentialId) {
-        if (vaultStatus === 'unlocked') {
-          const meta = this.vaultService.getCredentialMeta(pcfg.activeCredentialId);
-          if (meta && meta.providerId === pid) {
-            activeCredential = meta;
-            credentialStatus = 'ready';
-          } else {
-            credentialStatus = 'credential_unavailable';
-          }
+      if (vaultStatus !== 'unlocked') {
+        credentialStatus = pcfg.activeCredentialId || cfg.activeProviderId === pid ? 'vault_locked' : 'missing';
+      } else if (pcfg.selectionMode === 'auto') {
+        credentialStatus = eligibleCount > 0 ? 'ready' : vaultCreds.length > 0 ? 'pool_exhausted' : 'missing';
+        activeCredential = credentials[0] || null;
+      } else if (pcfg.activeCredentialId) {
+        const found = credentials.find((c) => c.id === pcfg.activeCredentialId);
+        if (found) {
+          activeCredential = found;
+          credentialStatus = found.enabled && found.healthState !== 'invalid' && !found.cooldownUntil ? 'ready' : found.healthState;
         } else {
-          credentialStatus = 'vault_locked';
+          credentialStatus = 'credential_unavailable';
         }
       }
+
       return {
         providerId: pid,
-        displayName: adapter.displayName,
+        displayName: pid === 'openai_compatible' ? (pcfg.displayName || adapter.displayName) : adapter.displayName,
+        adapterType: adapter.adapterType || 'native',
+        requiresBaseUrl: Boolean(adapter.requiresBaseUrl),
+        supportsAttributionHeaders: Boolean(adapter.supportsAttributionHeaders),
         isActive: cfg.activeProviderId === pid,
+        enabled: Boolean(pcfg.enabled),
         capabilities: adapter.capabilities,
         seedModels: adapter.seedModels,
-        config: {
-          modelId: pcfg.modelId,
-          temperature: pcfg.temperature,
-          maxOutputTokens: pcfg.maxOutputTokens,
-          activeCredentialId: pcfg.activeCredentialId
-        },
+        config: { ...pcfg },
         activeCredential,
+        credentialCount: vaultCreds.length,
+        eligibleCount,
+        credentials,
         credentialStatus
       };
     });
@@ -163,20 +225,70 @@ export class ProviderOrchestrator {
     };
   }
 
-  async testProvider(providerId, { modelId, signal } = {}) {
+  async recordSuccess(credId) {
+    const nowIso = new Date(this.now()).toISOString();
+    await this.configStore.recordCredentialOutcome(credId, {
+      healthState: 'healthy',
+      lastSuccessAt: nowIso,
+      lastHealthCheckAt: nowIso,
+      consecutiveFailures: 0,
+      cooldownUntil: null,
+      lastErrorCode: null
+    });
+  }
+
+  async recordFailure(credId, error) {
+    const nowTs = this.now();
+    const nowIso = new Date(nowTs).toISOString();
+    const prev = this.configStore.getCredentialMeta(credId);
+    const consecutiveFailures = (prev.consecutiveFailures || 0) + 1;
+
+    if (error.code === 'INVALID_CREDENTIAL') {
+      await this.configStore.recordCredentialOutcome(credId, {
+        healthState: 'invalid',
+        lastHealthCheckAt: nowIso,
+        consecutiveFailures,
+        cooldownUntil: null,
+        lastErrorCode: error.code
+      });
+      return 'rotate';
+    }
+    if (error.code === 'PROVIDER_RATE_LIMITED') {
+      const waitMs = Math.min(MAX_RATE_LIMIT_COOLDOWN_MS, error.retryAfterMs || DEFAULT_RATE_LIMIT_COOLDOWN_MS);
+      await this.configStore.recordCredentialOutcome(credId, {
+        healthState: 'rate_limited',
+        lastHealthCheckAt: nowIso,
+        consecutiveFailures,
+        cooldownUntil: nowTs + waitMs,
+        lastErrorCode: error.code
+      });
+      return 'rotate';
+    }
+    if (error.code === 'PROVIDER_UNAVAILABLE') {
+      await this.configStore.recordCredentialOutcome(credId, {
+        healthState: 'temporarily_unavailable',
+        lastHealthCheckAt: nowIso,
+        consecutiveFailures,
+        cooldownUntil: nowTs + TRANSIENT_COOLDOWN_MS,
+        lastErrorCode: error.code
+      });
+      return 'retry_or_rotate';
+    }
+    // Invalid request, model error, bad output, abort -> do NOT corrupt health state or blindly rotate
+    return 'abort';
+  }
+
+  async testCredential(providerId, credentialId, { modelId, signal } = {}) {
     const adapter = getProviderAdapter(providerId, this.customAdapters);
     const cfg = this.configStore.getSnapshot();
     const pcfg = cfg.providers[providerId];
-    if (!pcfg?.activeCredentialId) {
-      throw makeProviderError(400, 'CREDENTIAL_NOT_FOUND', `No active credential is selected for "${providerId}".`);
-    }
     this.vaultService.requireUnlocked();
     const release = this.acquirePermit(providerId);
     const totalController = new AbortController();
     const timer = setTimeout(() => totalController.abort(new Error('timeout')), 20_000);
     timer.unref?.();
     try {
-      return await this.vaultService.withCredential(pcfg.activeCredentialId, async (cred, vaultSignal) => {
+      return await this.vaultService.withCredential(credentialId, async (cred, vaultSignal) => {
         if (cred.providerId !== providerId) {
           throw makeProviderError(409, 'CREDENTIAL_PROVIDER_MISMATCH', 'Selected credential belongs to a different provider.');
         }
@@ -184,11 +296,34 @@ export class ProviderOrchestrator {
         const result = await adapter.healthCheck({
           apiKey: cred.apiKey,
           modelId: modelId || pcfg.modelId,
-          signal: combined
+          signal: combined,
+          runtimeConfig: pcfg
         });
+        const nowIso = new Date(this.now()).toISOString();
+        if (result.ok) {
+          await this.configStore.recordCredentialOutcome(credentialId, {
+            healthState: 'healthy',
+            lastHealthCheckAt: nowIso,
+            consecutiveFailures: 0,
+            cooldownUntil: null,
+            lastErrorCode: null
+          });
+        } else if (result.errorCode === 'INVALID_CREDENTIAL') {
+          await this.recordFailure(credentialId, { code: 'INVALID_CREDENTIAL' });
+        } else if (result.errorCode === 'PROVIDER_RATE_LIMITED') {
+          await this.recordFailure(credentialId, { code: 'PROVIDER_RATE_LIMITED' });
+        } else if (result.errorCode === 'PROVIDER_UNAVAILABLE') {
+          await this.recordFailure(credentialId, { code: 'PROVIDER_UNAVAILABLE' });
+        } else {
+          await this.configStore.recordCredentialOutcome(credentialId, {
+            lastHealthCheckAt: nowIso,
+            lastErrorCode: result.errorCode
+          });
+        }
         this.vaultService.touchActivity();
-        this.logger?.info('Provider health check completed', {
+        this.logger?.info('Credential health check completed', {
           providerId,
+          credentialId,
           ok: result.ok,
           status: result.status,
           latencyMs: result.latencyMs,
@@ -202,21 +337,33 @@ export class ProviderOrchestrator {
     }
   }
 
+  async testProvider(providerId, { modelId, signal } = {}) {
+    const candidates = this.getOrderedPoolCandidates(providerId);
+    const cfg = this.configStore.getSnapshot();
+    const fallbackId = cfg.providers[providerId]?.activeCredentialId;
+    const targetId = candidates[0]?.id || fallbackId;
+    if (!targetId) {
+      throw makeProviderError(400, 'CREDENTIAL_NOT_FOUND', `No eligible credential is available for "${providerId}".`);
+    }
+    return this.testCredential(providerId, targetId, { modelId, signal });
+  }
+
   async discoverModels(providerId, { signal } = {}) {
     const adapter = getProviderAdapter(providerId, this.customAdapters);
-    const cfg = this.configStore.getSnapshot();
-    const pcfg = cfg.providers[providerId];
-    if (!pcfg?.activeCredentialId || this.vaultService.state !== 'unlocked') {
+    const candidates = this.getOrderedPoolCandidates(providerId);
+    if (candidates.length === 0 || this.vaultService.state !== 'unlocked') {
       return { providerId, source: 'seed', models: [...adapter.seedModels] };
     }
+    const cfg = this.configStore.getSnapshot();
+    const pcfg = cfg.providers[providerId];
     const release = this.acquirePermit(providerId);
     const totalController = new AbortController();
     const timer = setTimeout(() => totalController.abort(new Error('timeout')), 20_000);
     timer.unref?.();
     try {
-      const live = await this.vaultService.withCredential(pcfg.activeCredentialId, async (cred, vaultSignal) => {
+      const live = await this.vaultService.withCredential(candidates[0].id, async (cred, vaultSignal) => {
         const combined = combineSignals([signal, vaultSignal, this.shutdownSignal, totalController.signal]);
-        return adapter.listModels({ apiKey: cred.apiKey, signal: combined });
+        return adapter.listModels({ apiKey: cred.apiKey, signal: combined, runtimeConfig: pcfg });
       });
       this.vaultService.touchActivity();
       return { providerId, source: 'live', models: live };
@@ -238,8 +385,23 @@ export class ProviderOrchestrator {
       }
       throw makeProviderError(423, 'VAULT_LOCKED', 'Credential vault is locked. Unlock it first.');
     }
-    if (!pcfg?.activeCredentialId) {
-      throw makeProviderError(400, 'CREDENTIAL_NOT_FOUND', `No active credential selected for provider "${providerId}".`);
+    if (!pcfg?.enabled) {
+      throw makeProviderError(400, 'PROVIDER_DISABLED', `Provider "${providerId}" is currently disabled.`);
+    }
+    if (!pcfg.modelId) {
+      throw makeProviderError(400, 'MODEL_UNSUPPORTED', `No model configured for provider "${providerId}".`);
+    }
+
+    const candidates = await this.withSelectionLock(async () => {
+      const list = this.getOrderedPoolCandidates(providerId);
+      if (pcfg.selectionMode === 'auto' && list.length > 0) {
+        await this.configStore.advancePoolCursor(providerId, pcfg.poolCursor + 1);
+      }
+      return list;
+    });
+
+    if (candidates.length === 0) {
+      throw makeProviderError(429, 'NO_ELIGIBLE_CREDENTIAL', `No eligible credential available for provider "${providerId}".`);
     }
 
     const prompt = buildIntegrationPrompt(request);
@@ -248,27 +410,30 @@ export class ProviderOrchestrator {
     const totalTimer = setTimeout(() => totalController.abort(new Error('total_deadline')), this.totalDeadlineMs);
     totalTimer.unref?.();
     const startedAt = Date.now();
-    let attempt = 0;
+    const maxTries = Math.min(candidates.length, MAX_POOL_ROTATION_ATTEMPTS);
+    let lastErr = null;
+    let attemptsMade = 0;
 
     try {
-      return await this.vaultService.withCredential(pcfg.activeCredentialId, async (cred, vaultSignal) => {
-        if (cred.providerId !== providerId) {
-          throw makeProviderError(409, 'CREDENTIAL_PROVIDER_MISMATCH', 'Selected credential belongs to a different provider.');
+      const baseSignal = combineSignals([request.signal, this.shutdownSignal, totalController.signal]);
+
+      for (let idx = 0; idx < maxTries; idx += 1) {
+        const candidate = candidates[idx];
+        if (baseSignal?.aborted) {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', 'Provider request was cancelled.');
         }
 
-        const baseSignal = combineSignals([request.signal, vaultSignal, this.shutdownSignal, totalController.signal]);
-        let lastErr = null;
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(new Error('attempt_timeout')), this.attemptTimeoutMs);
+        attemptTimer.unref?.();
+        attemptsMade += 1;
 
-        for (attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-          if (baseSignal?.aborted) {
-            throw makeProviderError(499, 'REQUEST_CANCELLED', 'Provider request was cancelled.');
-          }
-          const attemptController = new AbortController();
-          const attemptTimer = setTimeout(() => attemptController.abort(new Error('attempt_timeout')), this.attemptTimeoutMs);
-          attemptTimer.unref?.();
-          const attemptSignal = combineSignals([baseSignal, attemptController.signal]);
-
-          try {
+        try {
+          const result = await this.vaultService.withCredential(candidate.id, async (cred, vaultSignal) => {
+            if (cred.providerId !== providerId) {
+              throw makeProviderError(409, 'CREDENTIAL_PROVIDER_MISMATCH', 'Credential belongs to a different provider.');
+            }
+            const attemptSignal = combineSignals([baseSignal, vaultSignal, attemptController.signal]);
             const rawRes = await adapter.generate({
               requestId: request.requestId,
               modelId: pcfg.modelId,
@@ -276,69 +441,81 @@ export class ProviderOrchestrator {
               temperature: pcfg.temperature,
               maxOutputTokens: pcfg.maxOutputTokens,
               apiKey: cred.apiKey,
-              signal: attemptSignal
+              signal: attemptSignal,
+              runtimeConfig: pcfg
             });
-
             const parsed = parseStructuredJsonOutput(rawRes.rawText);
-            this.vaultService.touchActivity();
-            this.logger?.info('Provider generation succeeded', {
-              requestId: request.requestId,
+            return { rawRes, parsed };
+          });
+
+          await this.recordSuccess(candidate.id);
+          this.vaultService.touchActivity();
+          this.logger?.info('Provider generation succeeded', {
+            requestId: request.requestId,
+            providerId,
+            credentialId: candidate.id,
+            modelId: result.rawRes.modelId,
+            latencyMs: Date.now() - startedAt,
+            attempts: attemptsMade,
+            usage: result.rawRes.usage
+          });
+
+          return {
+            requestId: request.requestId,
+            status: 'ok',
+            output: {
+              ...result.parsed.output,
+              characterId: request.character.id
+            },
+            meta: {
               providerId,
-              modelId: rawRes.modelId,
-              latencyMs: Date.now() - startedAt,
-              retryCount: attempt - 1,
-              usage: rawRes.usage
-            });
-
-            return {
-              requestId: request.requestId,
-              status: 'ok',
-              output: {
-                ...parsed.output,
-                characterId: request.character.id
-              },
-              meta: {
-                providerId,
-                modelId: rawRes.modelId,
-                promptVersion: prompt.promptVersion,
-                contextManifestHash: prompt.contextManifestHash,
-                finishReason: rawRes.finishReason,
-                usage: rawRes.usage,
-                latencyMs: rawRes.latencyMs,
-                warnings: [...prompt.warnings, ...parsed.warnings],
-                generatedAt: rawRes.generatedAt
-              }
-            };
-          } catch (error) {
-            lastErr = error;
-            if (baseSignal?.aborted) {
-              throw makeProviderError(499, 'REQUEST_CANCELLED', 'Provider request was cancelled.');
+              credentialId: candidate.id,
+              modelId: result.rawRes.modelId,
+              promptVersion: prompt.promptVersion,
+              contextManifestHash: prompt.contextManifestHash,
+              finishReason: result.rawRes.finishReason,
+              usage: result.rawRes.usage,
+              latencyMs: result.rawRes.latencyMs,
+              warnings: [...prompt.warnings, ...result.parsed.warnings],
+              generatedAt: result.rawRes.generatedAt
             }
-            if (attemptController.signal.aborted && !error?.retryable) {
-              throw makeProviderError(504, 'REQUEST_TIMEOUT', 'Provider request timed out.');
-            }
-            const canRetry = Boolean(error?.retryable) && attempt < MAX_ATTEMPTS && !baseSignal?.aborted;
-            if (!canRetry) throw error;
-
-            const remainingMs = this.totalDeadlineMs - (Date.now() - startedAt);
-            const jitter = Math.floor(Math.random() * 250);
-            const backoffMs = error.retryAfterMs ?? (750 + jitter);
-            if (backoffMs >= remainingMs) throw error;
-            await sleepWithAbort(backoffMs, baseSignal);
-          } finally {
-            clearTimeout(attemptTimer);
+          };
+        } catch (error) {
+          lastErr = error;
+          if (baseSignal?.aborted || error?.code === 'REQUEST_CANCELLED' || error?.code === 'VAULT_LOCKED') {
+            throw makeProviderError(
+              error?.code === 'VAULT_LOCKED' ? 423 : 499,
+              error?.code === 'VAULT_LOCKED' ? 'VAULT_LOCKED' : 'REQUEST_CANCELLED',
+              error.message || 'Provider request cancelled.'
+            );
           }
-        }
+          if (attemptController.signal.aborted) {
+            throw makeProviderError(504, 'REQUEST_TIMEOUT', 'Provider request timed out.');
+          }
 
-        throw lastErr || makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Provider request failed.');
-      });
+          const action = await this.recordFailure(candidate.id, error);
+          const hasNext = idx + 1 < maxTries;
+          if (action === 'abort' || !hasNext) {
+            throw error;
+          }
+          if (action === 'retry_or_rotate') {
+            const remaining = this.totalDeadlineMs - (Date.now() - startedAt);
+            const delayMs = Math.min(750 + Math.floor(Math.random() * 200), Math.max(0, remaining - 100));
+            if (delayMs > 0) await sleepWithAbort(delayMs, baseSignal);
+          }
+        } finally {
+          clearTimeout(attemptTimer);
+        }
+      }
+
+      throw lastErr || makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Provider request failed.');
     } catch (error) {
       this.logger?.warn('Provider generation failed', {
         requestId: request.requestId,
         providerId,
         modelId: pcfg.modelId,
         latencyMs: Date.now() - startedAt,
-        retryCount: Math.max(0, attempt - 1),
+        attempts: attemptsMade,
         errorCode: error.code || 'PROVIDER_ERROR'
       });
       throw error;

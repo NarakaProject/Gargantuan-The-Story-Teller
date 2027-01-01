@@ -588,6 +588,89 @@ export class VaultService {
     });
   }
 
+  /**
+   * M4.1: Return SHA-256 fingerprints of existing vault keys strictly in memory
+   * while unlocked (never returns plaintext keys!). Used for duplicate detection
+   * during batch import preview.
+   */
+  getExistingKeyFingerprints() {
+    this.requireUnlocked();
+    const fps = new Set();
+    for (const rec of this.envelope.records) {
+      const plaintext = decryptCredentialSecret(rec, this.recordKey);
+      const fp = crypto.createHash('sha256').update(plaintext.trim(), 'utf8').digest('hex');
+      fps.add(fp);
+    }
+    return fps;
+  }
+
+  /**
+   * M4.1: Atomically import multiple pre-validated credential entries in a single
+   * vault envelope write. Existing M4 credentials remain untouched; duplicates skipped.
+   */
+  async batchAddCredentials(entries) {
+    return this.withVaultMutex(async () => {
+      this.requireUnlocked();
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return { imported: [], skippedDuplicates: [] };
+      }
+
+      const existingFps = new Set();
+      for (const rec of this.envelope.records) {
+        const pt = decryptCredentialSecret(rec, this.recordKey);
+        existingFps.add(crypto.createHash('sha256').update(pt.trim(), 'utf8').digest('hex'));
+      }
+
+      const nowIso = new Date(this.now()).toISOString();
+      const addedRecords = [];
+      const skippedDuplicates = [];
+
+      for (const entry of entries) {
+        if (!entry || !SUPPORTED_PROVIDERS.has(entry.providerId)) continue;
+        const cleanLabel = typeof entry.label === 'string' ? entry.label.trim().slice(0, 80) : '';
+        const cleanKey = typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
+        if (!cleanLabel || cleanKey.length < 8 || cleanKey.length > 512) continue;
+
+        const fp = crypto.createHash('sha256').update(cleanKey, 'utf8').digest('hex');
+        if (existingFps.has(fp)) {
+          skippedDuplicates.push({ line: entry.line ?? null, providerId: entry.providerId, label: cleanLabel, keyMask: maskKey(cleanKey) });
+          continue;
+        }
+        existingFps.add(fp);
+
+        const baseMeta = {
+          id: `cred_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          providerId: entry.providerId,
+          purpose: 'provider_api_key',
+          label: cleanLabel,
+          keyMask: maskKey(cleanKey),
+          keyVersion: this.envelope.dekWrap.keyVersion,
+          algorithm: 'aes-256-gcm',
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        const enc = encryptCredentialSecret(cleanKey, this.recordKey, baseMeta);
+        addedRecords.push({ ...baseMeta, ...enc });
+      }
+
+      if (addedRecords.length > 0) {
+        const nextEnvelope = {
+          ...this.envelope,
+          records: [...this.envelope.records, ...addedRecords],
+          updatedAt: nowIso,
+          manifestMac: ''
+        };
+        nextEnvelope.manifestMac = computeManifestMac(nextEnvelope, this.manifestKey);
+        await this.persistEnvelopeWithBackup(nextEnvelope);
+      }
+      this.touchActivity();
+      return {
+        imported: addedRecords.map(sanitizeRecordMetadata),
+        skippedDuplicates
+      };
+    });
+  }
+
   async updateCredential(credentialId, patch, options = {}) {
     return this.withVaultMutex(async () => {
       this.requireUnlocked();
