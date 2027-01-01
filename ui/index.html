@@ -48,6 +48,7 @@
             </div>
           </div>
           <div class="topbar-actions" id="topbar-actions">
+            <button type="button" class="btn btn-ghost hidden" id="open-scene-btn" data-i18n="sceneBtn">Scene</button>
             <button type="button" class="btn btn-ghost hidden" id="open-summary-btn" data-i18n="summaryBtn">Summary</button>
           </div>
         </header>
@@ -89,7 +90,7 @@
     </div>
 
     <!-- World Editor Modal -->
-    <dialog class="modal" id="world-modal">
+    <dialog class="modal modal-wide" id="world-modal">
       <form class="modal-form" id="world-form">
         <div class="modal-header">
           <h2 id="world-modal-title">New World</h2>
@@ -99,14 +100,49 @@
           <span data-i18n="worldTitle">World Title</span>
           <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
         </label>
-        <label class="field">
-          <span data-i18n="worldLore">World-Building Bible</span>
-          <textarea id="world-lore-input" rows="10" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
-        </label>
+
+        <div class="field">
+          <div class="field-header-row">
+            <span data-i18n="loreDocs">Lore Documents</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="add-lore-doc-btn" data-i18n="addDoc">+ Add Note</button>
+          </div>
+          <div class="doc-tabs" id="world-doc-tabs"></div>
+          <div class="doc-editor">
+            <div class="input-with-btn">
+              <input type="text" id="world-doc-title-input" placeholder="Document title" />
+              <button type="button" class="btn btn-ghost btn-sm" id="delete-lore-doc-btn" data-i18n="delete">Delete</button>
+            </div>
+            <textarea id="world-doc-content-input" rows="8" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
+          </div>
+        </div>
+
+        <div class="lore-compress-box">
+          <div class="field-header-row">
+            <div class="mode-pills" role="group">
+              <button type="button" class="pill-btn" id="lore-mode-full-btn" data-i18n="loreModeFull">Full Lore</button>
+              <button type="button" class="pill-btn" id="lore-mode-compressed-btn" data-i18n="loreModeCompressed">Compressed Lore</button>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="compress-lore-btn" data-i18n="compressLore">Compress Lore</button>
+          </div>
+          <label class="field hidden" id="compressed-lore-wrap">
+            <span data-i18n="compressedLoreLabel">Compressed Lore (used when selected)</span>
+            <textarea id="world-compressed-input" rows="5"></textarea>
+          </label>
+        </div>
+
         <label class="field">
           <span data-i18n="worldStyle">Narrator Style / Rules (optional)</span>
-          <textarea id="world-style-input" rows="3" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
+          <textarea id="world-style-input" rows="2" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
         </label>
+
+        <div class="field">
+          <div class="field-header-row">
+            <span data-i18n="presetsLabel">Scenario Presets</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="add-preset-btn" data-i18n="addPreset">+ Add Preset</button>
+          </div>
+          <div class="presets-editor" id="world-presets-editor"></div>
+        </div>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-danger hidden" id="delete-world-btn" data-i18n="delete">Delete</button>
           <span class="spacer"></span>
@@ -123,6 +159,10 @@
           <h2 data-i18n="newStoryTitle">New Story</h2>
           <button type="button" class="icon-btn" data-close="story-modal">✕</button>
         </div>
+        <div id="story-presets-section" class="hidden">
+          <div class="field-label-small" data-i18n="quickStarts">Quick Starts</div>
+          <div class="preset-cards" id="story-preset-cards"></div>
+        </div>
         <label class="field">
           <span data-i18n="charName">Character Name (optional)</span>
           <input type="text" id="story-char-input" placeholder="Leave blank to jump straight in" />
@@ -135,6 +175,34 @@
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" data-close="story-modal" data-i18n="cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" data-i18n="startStory">Start Story</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Active Scene State Modal -->
+    <dialog class="modal" id="scene-modal">
+      <form class="modal-form" id="scene-form">
+        <div class="modal-header">
+          <h2 data-i18n="sceneTitle">Active Scene State</h2>
+          <button type="button" class="icon-btn" data-close="scene-modal">✕</button>
+        </div>
+        <p class="modal-note" data-i18n="sceneNote">Pinned into the prompt before recent turns so the narrator never loses track.</p>
+        <label class="field">
+          <span data-i18n="sceneTime">Year / Time</span>
+          <input type="text" id="scene-time-input" placeholder="e.g. Autumn 1894, Dusk" />
+        </label>
+        <label class="field">
+          <span data-i18n="sceneLocation">Location</span>
+          <input type="text" id="scene-location-input" placeholder="e.g. Lantern Pier" />
+        </label>
+        <label class="field">
+          <span data-i18n="sceneCharacters">Present Characters</span>
+          <input type="text" id="scene-characters-input" placeholder="e.g. Marta Brennan, Traveler" />
+        </label>
+        <div class="modal-footer">
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-close="scene-modal" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="save">Save</button>
         </div>
       </form>
     </dialog>

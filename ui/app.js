@@ -14,6 +14,10 @@ const state = {
   sessions: [],
   activeSession: null,
   editingWorldId: null,
+  worldDocsDraft: [],
+  worldDocIdx: 0,
+  worldLoreMode: 'full',
+  worldPresetsDraft: [],
   newStoryWorldId: null,
   editingMsgId: null,
   aiTab: 'groq',
@@ -408,6 +412,12 @@ function renderMain() {
 
   const hasSession = Boolean(session);
   $('open-summary-btn').classList.toggle('hidden', !hasSession);
+  $('open-scene-btn').classList.toggle('hidden', !hasSession);
+  if (hasSession) {
+    const sc = session.sceneState;
+    const pinned = Boolean(sc && (sc.time?.trim() || sc.location?.trim() || sc.characters?.trim()));
+    $('open-scene-btn').classList.toggle('scene-pill-active', pinned);
+  }
   composer.classList.toggle('hidden', !hasSession);
   updateModelPill();
 
@@ -478,6 +488,32 @@ function renderMain() {
     btn.textContent = t('beginOpening');
     btn.addEventListener('click', () => sendChat({ opening: true }));
     empty.append(h2, p, btn);
+
+    if (world && Array.isArray(world.presets) && world.presets.length > 0) {
+      const label = document.createElement('div');
+      label.className = 'field-label-small';
+      label.style.marginTop = '12px';
+      label.textContent = t('quickStarts');
+      const grid = document.createElement('div');
+      grid.className = 'preset-cards';
+      grid.style.width = '100%';
+      for (const preset of world.presets) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'preset-card';
+        const ct = document.createElement('span');
+        ct.className = 'preset-card-title';
+        ct.textContent = preset.title;
+        const cs = document.createElement('span');
+        cs.className = 'preset-card-sub';
+        cs.textContent = preset.premise || preset.characterName || '';
+        card.append(ct, cs);
+        card.addEventListener('click', () => startSessionFromPreset(world.id, preset));
+        grid.appendChild(card);
+      }
+      empty.append(label, grid);
+    }
+
     chat.replaceChildren(empty);
     return;
   }
@@ -539,13 +575,21 @@ function buildMessageEl(msg, isLastAssistant = false) {
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn btn-primary';
-    saveBtn.textContent = t('save');
+    saveBtn.textContent = msg.role === 'user' ? t('editAndRegen') : t('save');
     saveBtn.addEventListener('click', async () => {
+      const nextText = ta.value.trim();
+      if (!nextText) return;
       try {
-        const res = await api(`/api/sessions/${state.activeSession.id}/messages/${msg.id}`, 'PUT', { content: ta.value });
+        const res = await api(`/api/sessions/${state.activeSession.id}/messages/${msg.id}`, 'PUT', {
+          content: nextText,
+          truncateAfter: msg.role === 'user'
+        });
         state.activeSession = res.session;
         state.editingMsgId = null;
         renderMain();
+        if (msg.role === 'user') {
+          await sendChat({ continueFromLast: true });
+        }
       } catch (err) {
         toast(err.message, true);
       }
@@ -627,18 +671,18 @@ function setStreamingUi(active) {
   $('stop-btn').classList.toggle('hidden', !active);
 }
 
-async function sendChat({ message = '', opening = false, regenerate = false } = {}) {
+async function sendChat({ message = '', opening = false, regenerate = false, continueFromLast = false } = {}) {
   if (!state.activeSession || state.streaming) return;
   const session = state.activeSession;
 
-  if (!opening && !regenerate) {
+  if (!opening && !regenerate && !continueFromLast) {
     if (!message.trim()) return;
     $('composer-input').value = '';
     autoResizeComposer();
   }
 
   // Optimistically render user bubble
-  if (!opening && !regenerate) {
+  if (!opening && !regenerate && !continueFromLast) {
     session.messages.push({ id: 'tmp_user', role: 'user', content: message.trim() });
   } else if (regenerate && session.messages[session.messages.length - 1]?.role === 'assistant') {
     session.messages.pop();
@@ -647,11 +691,32 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
   setStreamingUi(true);
   renderMain();
 
-  const streamEl = $('chat-stream');
+  let streamEl = $('chat-stream');
+  if (!streamEl) {
+    streamEl = document.createElement('div');
+    streamEl.className = 'chat-stream';
+    streamEl.id = 'chat-stream';
+    $('chat-area').replaceChildren(streamEl);
+  }
+
   const tempArticle = document.createElement('article');
   tempArticle.className = 'message message-assistant';
+  tempArticle.id = 'streaming-placeholder';
   const tempProse = document.createElement('div');
   tempProse.className = 'message-prose streaming';
+
+  const makeThinkingNode = () => {
+    const row = document.createElement('span');
+    row.className = 'thinking-indicator';
+    const dot = document.createElement('span');
+    dot.className = 'thinking-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const lbl = document.createElement('span');
+    lbl.textContent = t('thinking');
+    row.append(dot, lbl);
+    return row;
+  };
+  tempProse.appendChild(makeThinkingNode());
   tempArticle.appendChild(tempProse);
   streamEl.appendChild(tempArticle);
 
@@ -667,7 +732,7 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ac.signal,
-      body: JSON.stringify({ message, opening, regenerate })
+      body: JSON.stringify({ message, opening, regenerate, continueFromLast })
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
@@ -689,7 +754,11 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
       let data = {};
       try { data = JSON.parse(raw); } catch { return; }
 
-      if (name === 'text_delta' && data.text) {
+      if (name === 'thinking' && !fullText) {
+        if (!tempProse.querySelector('.thinking-indicator')) {
+          tempProse.replaceChildren(makeThinkingNode());
+        }
+      } else if (name === 'text_delta' && data.text) {
         fullText += data.text;
         if (!tempArticle.dataset.raf) {
           tempArticle.dataset.raf = '1';
@@ -735,9 +804,10 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
     }
     flushEvent();
   } catch (err) {
+    if (!fullText) tempArticle.remove();
     if (err.name !== 'AbortError') {
       toast(err.message, true);
-      if (!opening && !regenerate && message) {
+      if (!opening && !regenerate && !continueFromLast && message) {
         $('composer-input').value = message;
         autoResizeComposer();
       }
@@ -746,22 +816,134 @@ async function sendChat({ message = '', opening = false, regenerate = false } = 
     const fresh = await api(`/api/sessions/${session.id}`).catch(() => null);
     if (fresh?.session) state.activeSession = fresh.session;
   } finally {
+    if (!fullText) $('streaming-placeholder')?.remove();
     state.abortController = null;
+    state.streaming = false;
     setStreamingUi(false);
     renderSidebar();
     renderMain();
   }
 }
 
-// World Modal
+// World Modal (Multi-Doc Lore + Compress Lore + Presets)
+function syncActiveLoreDoc() {
+  const doc = state.worldDocsDraft[state.worldDocIdx];
+  if (!doc) return;
+  doc.title = $('world-doc-title-input').value;
+  doc.content = $('world-doc-content-input').value;
+}
+
+function renderWorldDocTabs() {
+  const tabs = $('world-doc-tabs');
+  tabs.replaceChildren();
+  state.worldDocsDraft.forEach((doc, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = idx === state.worldDocIdx ? 'doc-tab active' : 'doc-tab';
+    btn.textContent = doc.title?.trim() || `Note ${idx + 1}`;
+    btn.addEventListener('click', () => {
+      syncActiveLoreDoc();
+      state.worldDocIdx = idx;
+      renderWorldDocTabs();
+    });
+    tabs.appendChild(btn);
+  });
+
+  const active = state.worldDocsDraft[state.worldDocIdx];
+  $('world-doc-title-input').value = active?.title || '';
+  $('world-doc-content-input').value = active?.content || '';
+  $('delete-lore-doc-btn').disabled = state.worldDocsDraft.length <= 1;
+}
+
+function renderLoreMode() {
+  const isCompressed = state.worldLoreMode === 'compressed';
+  $('lore-mode-full-btn').classList.toggle('active', !isCompressed);
+  $('lore-mode-compressed-btn').classList.toggle('active', isCompressed);
+  $('compressed-lore-wrap').classList.toggle('hidden', !isCompressed && !$('world-compressed-input').value.trim());
+}
+
+function renderWorldPresetsEditor() {
+  const wrap = $('world-presets-editor');
+  wrap.replaceChildren();
+  state.worldPresetsDraft.forEach((preset, idx) => {
+    const card = document.createElement('div');
+    card.className = 'preset-edit-card';
+
+    const row = document.createElement('div');
+    row.className = 'preset-edit-row';
+    const titleIn = document.createElement('input');
+    titleIn.type = 'text';
+    titleIn.placeholder = t('presetTitlePlaceholder');
+    titleIn.value = preset.title || '';
+    titleIn.addEventListener('input', () => { preset.title = titleIn.value; });
+
+    const charIn = document.createElement('input');
+    charIn.type = 'text';
+    charIn.placeholder = t('presetCharPlaceholder');
+    charIn.value = preset.characterName || '';
+    charIn.addEventListener('input', () => { preset.characterName = charIn.value; });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-ghost btn-sm';
+    delBtn.textContent = '✕';
+    delBtn.title = t('delete');
+    delBtn.addEventListener('click', () => {
+      state.worldPresetsDraft.splice(idx, 1);
+      renderWorldPresetsEditor();
+    });
+
+    row.append(titleIn, charIn, delBtn);
+
+    const premIn = document.createElement('textarea');
+    premIn.rows = 2;
+    premIn.placeholder = t('presetPremisePlaceholder');
+    premIn.value = preset.premise || '';
+    premIn.addEventListener('input', () => { preset.premise = premIn.value; });
+
+    card.append(row, premIn);
+    wrap.appendChild(card);
+  });
+}
+
 function openWorldModal(world) {
   state.editingWorldId = world?.id || null;
+  state.worldDocsDraft = Array.isArray(world?.docs) && world.docs.length > 0
+    ? world.docs.map((d) => ({ ...d }))
+    : [{ id: 'doc_main', title: 'World-Building Bible', content: world?.lore || '' }];
+  state.worldDocIdx = 0;
+  state.worldLoreMode = world?.loreMode === 'compressed' ? 'compressed' : 'full';
+  state.worldPresetsDraft = Array.isArray(world?.presets)
+    ? world.presets.map((p) => ({ ...p }))
+    : [];
+
   $('world-modal-title').textContent = world ? t('editWorldTitle') : t('newWorldTitle');
   $('world-title-input').value = world?.title || '';
-  $('world-lore-input').value = world?.lore || '';
   $('world-style-input').value = world?.style || '';
+  $('world-compressed-input').value = world?.compressedLore || '';
   $('delete-world-btn').classList.toggle('hidden', !world);
+  renderWorldDocTabs();
+  renderLoreMode();
+  renderWorldPresetsEditor();
   $('world-modal').showModal();
+}
+
+async function startSessionFromPreset(worldId, preset) {
+  try {
+    const res = await api('/api/sessions', 'POST', {
+      worldId,
+      title: preset.title,
+      characterName: preset.characterName || '',
+      premise: preset.premise || ''
+    });
+    $('story-modal')?.close();
+    state.activeSession = res.session;
+    closeMobileSidebar();
+    await refreshAll();
+    $('composer-input').focus();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 // New Story Modal
@@ -769,7 +951,43 @@ function openNewStoryModal(worldId) {
   state.newStoryWorldId = worldId;
   $('story-char-input').value = '';
   $('story-premise-input').value = '';
+
+  const world = state.worlds.find((w) => w.id === worldId);
+  const presets = Array.isArray(world?.presets) ? world.presets : [];
+  const section = $('story-presets-section');
+  const grid = $('story-preset-cards');
+  grid.replaceChildren();
+  if (presets.length > 0) {
+    section.classList.remove('hidden');
+    for (const preset of presets) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'preset-card';
+      const ct = document.createElement('span');
+      ct.className = 'preset-card-title';
+      ct.textContent = preset.title;
+      const cs = document.createElement('span');
+      cs.className = 'preset-card-sub';
+      cs.textContent = preset.premise || preset.characterName || '';
+      card.append(ct, cs);
+      card.addEventListener('click', () => startSessionFromPreset(worldId, preset));
+      grid.appendChild(card);
+    }
+  } else {
+    section.classList.add('hidden');
+  }
+
   $('story-modal').showModal();
+}
+
+// Scene State Modal
+function openSceneModal() {
+  if (!state.activeSession) return;
+  const sc = state.activeSession.sceneState || {};
+  $('scene-time-input').value = sc.time || '';
+  $('scene-location-input').value = sc.location || '';
+  $('scene-characters-input').value = sc.characters || '';
+  $('scene-modal').showModal();
 }
 
 // Summary Modal
@@ -849,6 +1067,86 @@ $('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
 $('new-world-btn').addEventListener('click', () => openWorldModal(null));
 $('open-ai-btn').addEventListener('click', openAiModal);
 $('open-summary-btn').addEventListener('click', openSummaryModal);
+$('open-scene-btn').addEventListener('click', openSceneModal);
+
+$('add-lore-doc-btn').addEventListener('click', () => {
+  syncActiveLoreDoc();
+  state.worldDocsDraft.push({ id: '', title: `Note ${state.worldDocsDraft.length + 1}`, content: '' });
+  state.worldDocIdx = state.worldDocsDraft.length - 1;
+  renderWorldDocTabs();
+  $('world-doc-title-input').focus();
+});
+
+$('delete-lore-doc-btn').addEventListener('click', () => {
+  if (state.worldDocsDraft.length <= 1) return;
+  state.worldDocsDraft.splice(state.worldDocIdx, 1);
+  state.worldDocIdx = Math.max(0, state.worldDocIdx - 1);
+  renderWorldDocTabs();
+});
+
+$('world-doc-title-input').addEventListener('input', () => {
+  syncActiveLoreDoc();
+  const activeTab = $('world-doc-tabs').children[state.worldDocIdx];
+  if (activeTab) activeTab.textContent = $('world-doc-title-input').value.trim() || `Note ${state.worldDocIdx + 1}`;
+});
+
+$('lore-mode-full-btn').addEventListener('click', () => {
+  state.worldLoreMode = 'full';
+  renderLoreMode();
+});
+
+$('lore-mode-compressed-btn').addEventListener('click', () => {
+  state.worldLoreMode = 'compressed';
+  renderLoreMode();
+});
+
+$('compress-lore-btn').addEventListener('click', async () => {
+  syncActiveLoreDoc();
+  const btn = $('compress-lore-btn');
+  btn.disabled = true;
+  btn.textContent = t('compressing');
+  try {
+    const endpoint = state.editingWorldId ? `/api/worlds/${state.editingWorldId}/compress` : '/api/worlds/compress';
+    const res = await api(endpoint, 'POST', {
+      title: $('world-title-input').value.trim(),
+      docs: state.worldDocsDraft
+    });
+    $('world-compressed-input').value = res.compressedLore;
+    state.worldLoreMode = 'compressed';
+    renderLoreMode();
+    toast(t('loreCompressedToast'));
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('compressLore');
+  }
+});
+
+$('add-preset-btn').addEventListener('click', () => {
+  state.worldPresetsDraft.push({ id: '', title: '', characterName: '', premise: '' });
+  renderWorldPresetsEditor();
+});
+
+$('scene-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.activeSession) return;
+  try {
+    const res = await api(`/api/sessions/${state.activeSession.id}`, 'PUT', {
+      sceneState: {
+        time: $('scene-time-input').value.trim(),
+        location: $('scene-location-input').value.trim(),
+        characters: $('scene-characters-input').value.trim()
+      }
+    });
+    state.activeSession = res.session;
+    $('scene-modal').close();
+    renderMain();
+    toast(t('sceneSavedToast'));
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
 
 $('theme-toggle-btn').addEventListener('click', async () => {
   const next = state.settings.theme === 'dark' ? 'light' : 'dark';
@@ -866,10 +1164,14 @@ $('lang-toggle-btn').addEventListener('click', async () => {
 
 $('world-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  syncActiveLoreDoc();
   try {
     const payload = {
       title: $('world-title-input').value.trim(),
-      lore: $('world-lore-input').value,
+      docs: state.worldDocsDraft,
+      compressedLore: $('world-compressed-input').value,
+      loreMode: state.worldLoreMode,
+      presets: state.worldPresetsDraft,
       style: $('world-style-input').value
     };
     if (state.editingWorldId) {

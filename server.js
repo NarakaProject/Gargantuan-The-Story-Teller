@@ -114,6 +114,46 @@ async function handleApi(req, res, url) {
   if (p === '/api/worlds' && method === 'POST') {
     return sendJson(res, 201, { world: await saveWorld(await readBody(req)) });
   }
+  // Compress World Lore (works on saved world or unsaved draft docs from the modal)
+  const worldCompressMatch = /^\/api\/worlds\/([^/]+)\/compress$/.exec(p);
+  if ((p === '/api/worlds/compress' || worldCompressMatch) && method === 'POST') {
+    const body = await readBody(req);
+    const settings = await getSettings();
+    const worlds = await listWorlds();
+    const savedWorld = worldCompressMatch ? worlds.find((w) => w.id === worldCompressMatch[1]) : null;
+    const docs = Array.isArray(body.docs) && body.docs.length > 0
+      ? body.docs
+      : (savedWorld?.docs || []);
+    const title = String(body.title || savedWorld?.title || 'Story World').trim();
+    const fullLore = docs
+      .filter((d) => d && String(d.content || '').trim())
+      .map((d) => `## ${String(d.title || 'Notes').trim()}\n${String(d.content).trim()}`)
+      .join('\n\n') || String(body.lore || savedWorld?.lore || '').trim();
+
+    if (!fullLore) {
+      return sendJson(res, 400, { error: 'Add some world lore before compressing.' });
+    }
+
+    const r = await generateText({
+      settings,
+      messages: [
+        {
+          role: 'system',
+          content: 'You are a meticulous world-bible editor. Condense the provided lore documents into a tight, token-efficient reference prompt (~800–1200 words max). Preserve EVERY canonical rule, faction, key location, timeline fact, and named character with their core traits/relationships. Drop fluff and repetition. Use crisp structured bullet points. Output ONLY the compressed lore.'
+        },
+        {
+          role: 'user',
+          content: `World Title: ${title}\n\n${fullLore}`
+        }
+      ]
+    });
+    const compressedLore = r.text.trim();
+    if (!compressedLore) {
+      return sendJson(res, 502, { error: 'AI returned an empty summary. Try again or pick another model.' });
+    }
+    return sendJson(res, 200, { compressedLore, provider: r.provider, model: r.model });
+  }
+
   const worldMatch = /^\/api\/worlds\/([^/]+)$/.exec(p);
   if (worldMatch && method === 'PUT') {
     const body = await readBody(req);
@@ -141,6 +181,7 @@ async function handleApi(req, res, url) {
       premise: String(body.premise || '').trim(),
       summary: '',
       summarizedCount: 0,
+      sceneState: { time: '', location: '', characters: '' },
       messages: [],
       createdAt: now,
       updatedAt: now
@@ -160,6 +201,7 @@ async function handleApi(req, res, url) {
 
     const isRegen = Boolean(body.regenerate);
     const isOpening = Boolean(body.opening);
+    const isContinue = Boolean(body.continueFromLast);
     const userText = typeof body.message === 'string' ? body.message.trim() : '';
 
     if (isRegen) {
@@ -169,7 +211,7 @@ async function handleApi(req, res, url) {
       if (session.summarizedCount > session.messages.length) {
         session.summarizedCount = session.messages.length;
       }
-    } else if (!isOpening) {
+    } else if (!isOpening && !isContinue) {
       if (!userText) return sendJson(res, 400, { error: 'Message cannot be empty.' });
       session.messages.push({
         id: makeId('msg'),
@@ -194,23 +236,43 @@ async function handleApi(req, res, url) {
     });
 
     const ac = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) ac.abort();
     });
 
+    let lastThinkingEmit = 0;
     try {
       const result = await streamChat({
         settings,
         messages: promptMessages,
         signal: ac.signal,
-        onDelta: (text) => sendSse(res, 'text_delta', { text }),
-        onWarning: (w) => sendSse(res, 'warning', w)
+        onDelta: (text) => {
+          if (!res.writableEnded) sendSse(res, 'text_delta', { text });
+        },
+        onThinking: () => {
+          const now = Date.now();
+          if (!res.writableEnded && now - lastThinkingEmit > 450) {
+            lastThinkingEmit = now;
+            sendSse(res, 'thinking', { active: true });
+          }
+        },
+        onWarning: (w) => {
+          if (!res.writableEnded) sendSse(res, 'warning', w);
+        }
       });
+
+      if (ac.signal.aborted || res.writableEnded) return;
+      const finalText = String(result.text || '').trim();
+      if (!finalText) {
+        sendSse(res, 'error', { message: 'AI returned an empty reply. Try regenerating or switching models.' });
+        res.end();
+        return;
+      }
 
       const assistantMsg = {
         id: makeId('msg'),
         role: 'assistant',
-        content: result.text,
+        content: finalText,
         createdAt: new Date().toISOString()
       };
       session.messages.push(assistantMsg);
@@ -242,9 +304,15 @@ async function handleApi(req, res, url) {
     const session = await getSession(sessMsgMatch[1]);
     if (!session) return sendJson(res, 404, { error: 'Story not found.' });
     const body = await readBody(req);
-    const msg = session.messages.find((m) => m.id === sessMsgMatch[2]);
-    if (!msg) return sendJson(res, 404, { error: 'Message not found.' });
-    msg.content = String(body.content ?? '');
+    const msgIdx = session.messages.findIndex((m) => m.id === sessMsgMatch[2]);
+    if (msgIdx === -1) return sendJson(res, 404, { error: 'Message not found.' });
+    session.messages[msgIdx].content = String(body.content ?? '');
+    if (body.truncateAfter) {
+      session.messages = session.messages.slice(0, msgIdx + 1);
+      if (session.summarizedCount > session.messages.length) {
+        session.summarizedCount = session.messages.length;
+      }
+    }
     await saveSession(session);
     return sendJson(res, 200, { session });
   }
@@ -281,6 +349,13 @@ async function handleApi(req, res, url) {
     if (typeof body.summary === 'string') session.summary = body.summary;
     if (typeof body.characterName === 'string') session.characterName = body.characterName.trim();
     if (typeof body.premise === 'string') session.premise = body.premise.trim();
+    if (body.sceneState && typeof body.sceneState === 'object') {
+      session.sceneState = {
+        time: String(body.sceneState.time || '').trim(),
+        location: String(body.sceneState.location || '').trim(),
+        characters: String(body.sceneState.characters || '').trim()
+      };
+    }
     await saveSession(session);
     return sendJson(res, 200, { session });
   }
