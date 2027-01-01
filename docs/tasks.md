@@ -45,3 +45,12 @@
 - [x] Problem B: Capture deterministic summary snapshot identity and reject stale/concurrent commits in Phase 2 (`409 SUMMARY_SNAPSHOT_STALE`)
 - [x] Regression matrix A–H (`92` unit + `3` UI + `38` integration = `133/133 PASS`)
 - [x] Live Chrome verification (`5/5` groups / `11/11` criteria), `docs/M5.5.1_REPORT.md`, commit, and public push
+
+## M6 — Streaming Narrative Output
+- [x] Read-only audit (`docs/M6_ARCHITECTURE_AUDIT.md`, `docs/M6_IMPLEMENTATION_PLAN.md`, `docs/M6_TASKS.md`)
+- [x] M6.0: Bounded SSE/NDJSON parsers, native `generateStream()` on all 9 providers, `ProviderOrchestrator.executeStructuredStream()`
+- [x] M6.1: Deterministic incremental `"narration"` JSON extractor (`sessions/stream-extractor.js`)
+- [x] M6.2 & M6.3: Shared two-phase session streaming pipeline + SSE routes (`/opening/stream`, `/turns/stream`)
+- [x] M6.4: Streaming UI in `#gameplay`, batched DOM updates, smart auto-scroll, cancel/retry/session-switch isolation, EN/ID keys
+- [x] M6.5 Automated tests: `105` unit + `3` UI + `40` integration = `148/148 PASS`
+- [x] Live Chrome verification (5 PASS + live provisional card confirmed; MCP click timeout on open SSE documented), `docs/M6_REPORT.md`, commits, and clean public push

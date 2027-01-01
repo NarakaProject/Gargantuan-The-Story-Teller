@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { getDocumentExcerpts, getNarrativeContext } from '../narratives/context-provider.js';
 import { canonicalSha256 } from '../utils/canonical-json.js';
 import { buildNarrativePrompt } from './prompt-builder.js';
+import { createNarrativeStreamExtractor } from './stream-extractor.js';
 import { SUMMARY_PROMPT_VERSION, buildSummaryPrompt, parseSummaryOutput } from './summarizer.js';
 import {
   DEFAULT_AUTO_SUMMARIZE_INTERVAL,
@@ -319,9 +320,10 @@ export class SessionsService {
   }
 
   /**
-   * Generate or set the session opening scene (idempotent — never runs automatically on draft creation).
+   * Shared opening pipeline backing both non-streaming `generateOpening()` and
+   * streaming `generateOpeningStream()` (M6.3). Zero duplication of validation or commit.
    */
-  async generateOpening(sessionId, input = {}, signal = null) {
+  async _runOpeningPipeline(sessionId, input = {}, { stream = false, signal = null, onEvent = () => {} } = {}) {
     const customOpening = typeof input?.customOpening === 'string' ? cleanStoryText(input.customOpening, 12000) : '';
     const idempotencyKey = typeof input?.idempotencyKey === 'string' && input.idempotencyKey.trim()
       ? input.idempotencyKey.trim().slice(0, 120)
@@ -395,27 +397,74 @@ export class SessionsService {
       return {
         completed: false,
         capturedLastSeq: loaded.lastSeq,
+        capturedHistoryRevision: loaded.historyRevision,
+        capturedActiveLastTurnId: loaded.activeLastTurnId,
         prompt
       };
     });
 
     if (phase1.deduplicated || phase1.completed) {
-      return { turn: phase1.turn, state: phase1.state, metadata: phase1.metadata, deduplicated: Boolean(phase1.deduplicated) };
+      const result = {
+        turn: phase1.turn,
+        state: phase1.state,
+        metadata: phase1.metadata,
+        deduplicated: Boolean(phase1.deduplicated),
+        deliveryMode: 'manual'
+      };
+      if (stream) {
+        onEvent({ type: 'generation_started', requestId: `req_open_${crypto.randomUUID().slice(0, 8)}`, mode: 'opening', deliveryMode: 'manual', providerId: null, modelId: null });
+        onEvent({ type: 'generation_completed', ...result, usage: null });
+      }
+      return result;
     }
 
     // Network call outside session lock
     const orchestrator = this._requireProvider();
     const requestId = `req_open_${crypto.randomUUID().slice(0, 12)}`;
-    const gen = await orchestrator.executeStructured({
-      requestId,
-      task: 'narrative_opening',
-      prompt: phase1.prompt,
-      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
-      signal
-    });
+    const extractor = stream ? createNarrativeStreamExtractor() : null;
+    let deliveryMode = 'non_streaming';
+
+    const gen = stream
+      ? await orchestrator.executeStructuredStream({
+          requestId,
+          task: 'narrative_opening',
+          prompt: phase1.prompt,
+          parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+          signal,
+          onEvent: (evt) => {
+            if (evt.type === 'start') {
+              deliveryMode = evt.deliveryMode;
+              onEvent({
+                type: 'generation_started',
+                requestId: evt.requestId,
+                mode: 'opening',
+                deliveryMode: evt.deliveryMode,
+                providerId: evt.providerId,
+                modelId: evt.modelId
+              });
+            } else if (evt.type === 'text_delta') {
+              const safeText = extractor.push(evt.text);
+              if (safeText) onEvent({ type: 'text_delta', text: safeText });
+            } else if (evt.type === 'warning') {
+              onEvent({ type: 'generation_warning', message: evt.message });
+            }
+          }
+        })
+      : await orchestrator.executeStructured({
+          requestId,
+          task: 'narrative_opening',
+          prompt: phase1.prompt,
+          parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+          signal
+        });
+
+    if (extractor) {
+      const tail = extractor.finish();
+      if (tail) onEvent({ type: 'text_delta', text: tail });
+    }
 
     // Phase 2: commit atomically under lock
-    return this.sessionsStore.withSessionLock(sessionId, async () => {
+    const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
       if (loaded.metadata.status === 'archived') {
@@ -423,7 +472,13 @@ export class SessionsService {
       }
       const existing = loaded.activeTurns.find((t) => t.mode === 'opening' || t.idempotencyKey === idempotencyKey);
       if (existing) {
-        return { turn: existing, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
+        return { turn: existing, state: loaded.state, metadata: loaded.metadata, deduplicated: true, deliveryMode };
+      }
+      if (
+        loaded.historyRevision !== phase1.capturedHistoryRevision ||
+        loaded.activeLastTurnId !== phase1.capturedActiveLastTurnId
+      ) {
+        throw makeError(409, 'SEQUENCE_CONFLICT', 'Session changed while generating opening. Please retry.');
       }
 
       const deltaRes = validateAndApplyStateDelta(loaded.state, gen.output.proposedStateDelta, {
@@ -449,6 +504,7 @@ export class SessionsService {
         providerMeta: {
           providerId: gen.meta.providerId,
           modelId: gen.meta.modelId,
+          deliveryMode: gen.deliveryMode || deliveryMode,
           usage: gen.meta.usage,
           latencyMs: gen.meta.latencyMs,
           diagnostics: phase1.prompt.diagnostics
@@ -470,15 +526,37 @@ export class SessionsService {
         lastTurnAt: turnRecord.ts
       });
 
-      return { turn: turnRecord, state: nextState, metadata: nextMeta, deduplicated: false };
+      return { turn: turnRecord, state: nextState, metadata: nextMeta, deduplicated: false, deliveryMode: gen.deliveryMode || deliveryMode };
     });
+
+    if (stream) {
+      onEvent({
+        type: 'generation_completed',
+        ...committed,
+        usage: gen.meta?.usage || null
+      });
+    }
+    return committed;
   }
 
   /**
-   * Execute a player narrative turn (`say`, `do`, `event`, or `freeform`) with two-phase
-   * locking, idempotency deduplication, optimistic sequence checking, and zero mutation on failure.
+   * Generate or set the session opening scene (idempotent — never runs automatically on draft creation).
    */
-  async submitTurn(sessionId, input, signal = null) {
+  async generateOpening(sessionId, input = {}, signal = null) {
+    return this._runOpeningPipeline(sessionId, input, { stream: false, signal });
+  }
+
+  /**
+   * Stream the session opening scene using the shared authoritative pipeline (M6.3).
+   */
+  async generateOpeningStream(sessionId, input = {}, { signal = null, onEvent = () => {} } = {}) {
+    return this._runOpeningPipeline(sessionId, input, { stream: true, signal, onEvent });
+  }
+
+  /**
+   * Shared turn execution pipeline backing both `submitTurn()` and `submitTurnStream()` (M6.3).
+   */
+  async _runTurnPipeline(sessionId, input, { stream = false, signal = null, onEvent = () => {} } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw makeError(400, 'INVALID_INPUT', 'Turn payload must be a JSON object.');
     }
@@ -544,19 +622,58 @@ export class SessionsService {
     });
 
     if (phase1.deduplicated) {
-      return { turn: phase1.turn, state: phase1.state, metadata: phase1.metadata, deduplicated: true };
+      const result = { turn: phase1.turn, state: phase1.state, metadata: phase1.metadata, deduplicated: true, deliveryMode: 'deduplicated' };
+      if (stream) {
+        onEvent({ type: 'generation_started', requestId: `req_turn_${crypto.randomUUID().slice(0, 8)}`, mode, deliveryMode: 'deduplicated', providerId: null, modelId: null });
+        onEvent({ type: 'generation_completed', ...result, usage: null });
+      }
+      return result;
     }
 
     // Network call strictly OUTSIDE session lock
     const orchestrator = this._requireProvider();
     const requestId = `req_turn_${crypto.randomUUID().slice(0, 12)}`;
-    const gen = await orchestrator.executeStructured({
-      requestId,
-      task: `narrative_turn_${mode}`,
-      prompt: phase1.prompt,
-      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
-      signal
-    });
+    const extractor = stream ? createNarrativeStreamExtractor() : null;
+    let deliveryMode = 'non_streaming';
+
+    const gen = stream
+      ? await orchestrator.executeStructuredStream({
+          requestId,
+          task: `narrative_turn_${mode}`,
+          prompt: phase1.prompt,
+          parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+          signal,
+          onEvent: (evt) => {
+            if (evt.type === 'start') {
+              deliveryMode = evt.deliveryMode;
+              onEvent({
+                type: 'generation_started',
+                requestId: evt.requestId,
+                mode,
+                deliveryMode: evt.deliveryMode,
+                providerId: evt.providerId,
+                modelId: evt.modelId
+              });
+            } else if (evt.type === 'text_delta') {
+              const safeText = extractor.push(evt.text);
+              if (safeText) onEvent({ type: 'text_delta', text: safeText });
+            } else if (evt.type === 'warning') {
+              onEvent({ type: 'generation_warning', message: evt.message });
+            }
+          }
+        })
+      : await orchestrator.executeStructured({
+          requestId,
+          task: `narrative_turn_${mode}`,
+          prompt: phase1.prompt,
+          parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+          signal
+        });
+
+    if (extractor) {
+      const tail = extractor.finish();
+      if (tail) onEvent({ type: 'text_delta', text: tail });
+    }
 
     // Phase 2: re-verify sequence, validate delta, append turn, commit state atomically
     const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
@@ -565,7 +682,7 @@ export class SessionsService {
       const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey) ||
         loaded.rawTurns.find((t) => (t.recordType === 'turn' || !t.recordType) && t.idempotencyKey === idempotencyKey);
       if (dup) {
-        return { turn: dup, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
+        return { turn: dup, state: loaded.state, metadata: loaded.metadata, deduplicated: true, deliveryMode };
       }
       if (loaded.metadata.status === 'archived') {
         throw makeError(409, 'SESSION_ARCHIVED', 'Session was archived while generating this turn.');
@@ -601,6 +718,7 @@ export class SessionsService {
         providerMeta: {
           providerId: gen.meta.providerId,
           modelId: gen.meta.modelId,
+          deliveryMode: gen.deliveryMode || deliveryMode,
           usage: gen.meta.usage,
           latencyMs: gen.meta.latencyMs,
           diagnostics: phase1.prompt.diagnostics
@@ -627,7 +745,14 @@ export class SessionsService {
         unsummarizedCount >= (nextMeta.autoSummarizeInterval || 12) + 2
       );
 
-      return { turn: turnRecord, state: nextState, metadata: nextMeta, deduplicated: false, shouldAutoSummarize };
+      return {
+        turn: turnRecord,
+        state: nextState,
+        metadata: nextMeta,
+        deduplicated: false,
+        deliveryMode: gen.deliveryMode || deliveryMode,
+        shouldAutoSummarize
+      };
     });
 
     // Opt-in non-blocking background auto-summarization (disabled by default)
@@ -637,12 +762,37 @@ export class SessionsService {
       });
     }
 
-    return {
+    const result = {
       turn: committed.turn,
       state: committed.state,
       metadata: committed.metadata,
-      deduplicated: false
+      deduplicated: Boolean(committed.deduplicated),
+      deliveryMode: committed.deliveryMode
     };
+    if (stream) {
+      onEvent({
+        type: 'generation_completed',
+        ...result,
+        usage: gen.meta?.usage || null
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Execute a player narrative turn (`say`, `do`, `event`, or `freeform`) with two-phase
+   * locking, idempotency deduplication, optimistic sequence checking, and zero mutation on failure.
+   */
+  async submitTurn(sessionId, input, signal = null) {
+    return this._runTurnPipeline(sessionId, input, { stream: false, signal });
+  }
+
+  /**
+   * Stream a player narrative turn (`say`, `do`, `event`, or `freeform`) through the shared
+   * authoritative pipeline (M6.3). Never commits partial output.
+   */
+  async submitTurnStream(sessionId, input, { signal = null, onEvent = () => {} } = {}) {
+    return this._runTurnPipeline(sessionId, input, { stream: true, signal, onEvent });
   }
 
   /**

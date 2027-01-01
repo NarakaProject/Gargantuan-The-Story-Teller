@@ -7,6 +7,7 @@ import {
 } from '../contract.js';
 import { buildAnthropicMessagesUrl, buildAnthropicModelsUrl } from '../endpoint-validator.js';
 import { createSafeFetch } from '../safe-http.js';
+import { consumeAnthropicSseStream } from '../stream-parsers.js';
 
 /**
  * Native Anthropic Messages API Adapter (M4.1 + M4.2 + M4.2.1).
@@ -86,7 +87,7 @@ export function createAnthropicAdapter({
       systemRole: true,
       temperature: true,
       maxOutputTokens: true,
-      streaming: false,
+      streaming: true,
       modelDiscovery: true
     }),
     seedModels: Object.freeze([...seedModels]),
@@ -232,6 +233,74 @@ export function createAnthropicAdapter({
           outputTokens,
           totalTokens: inputTokens + outputTokens
         },
+        latencyMs: Date.now() - startedAt,
+        generatedAt: new Date().toISOString()
+      };
+    },
+
+    async generateStream({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal, runtimeConfig = {}, onTextDelta, onUsage }) {
+      if (!isValidModelId(modelId)) {
+        throw makeProviderError(400, 'MODEL_UNSUPPORTED', `Invalid ${displayName} model ID.`);
+      }
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/v1/messages`
+        : buildAnthropicMessagesUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
+      const startedAt = Date.now();
+      const body = JSON.stringify({
+        model: modelId,
+        stream: true,
+        max_tokens: maxOutputTokens,
+        temperature: Math.min(1, Math.max(0, temperature)),
+        system: prompt.system,
+        messages: [{ role: 'user', content: prompt.user }]
+      });
+
+      let res;
+      try {
+        res = await doFetch(url, {
+          method: 'POST',
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': ANTHROPIC_VERSION,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+          },
+          body,
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
+        }
+        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', `Failed to reach ${displayName} API.`, { retryable: true });
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
+      }
+
+      const streamed = await consumeAnthropicSseStream(res, {
+        providerId,
+        displayName,
+        signal,
+        onTextDelta,
+        onUsage,
+        maxBytes: MAX_RESPONSE_BYTES
+      });
+
+      return {
+        requestId,
+        providerId,
+        modelId,
+        rawText: streamed.rawText,
+        finishReason: streamed.finishReason,
+        usage: streamed.usage,
         latencyMs: Date.now() - startedAt,
         generatedAt: new Date().toISOString()
       };

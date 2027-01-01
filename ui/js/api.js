@@ -69,6 +69,107 @@ function buildDocQuery(params) {
   return s ? `?${s}` : '';
 }
 
+async function consumeSsePost(url, body, { signal, onEvent } = {}) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'text/event-stream',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(body ?? {}),
+    signal
+  });
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    const message = data?.error?.message || `HTTP ${response.status}`;
+    const err = new Error(message);
+    err.status = response.status;
+    err.code = data?.error?.code || 'REQUEST_FAILED';
+    throw err;
+  }
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const err = new Error('Streaming response body is unavailable.');
+    err.code = 'STREAM_INTERRUPTED';
+    throw err;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let buffer = '';
+  let eventName = 'message';
+  let dataLines = [];
+  let sawTerminal = false;
+  let completedPayload = null;
+
+  const dispatch = async () => {
+    if (dataLines.length === 0) {
+      eventName = 'message';
+      return;
+    }
+    const name = eventName;
+    const raw = dataLines.join('\n');
+    eventName = 'message';
+    dataLines = [];
+    let data = {};
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = {};
+    }
+    if (name === 'generation_completed') {
+      sawTerminal = true;
+      completedPayload = data;
+    } else if (name === 'generation_failed' || name === 'generation_cancelled') {
+      sawTerminal = true;
+    }
+    onEvent?.(name, data);
+  };
+
+  const processLine = async (rawLine) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line === '') {
+      await dispatch();
+      return;
+    }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') eventName = value || 'message';
+    else if (field === 'data') dataLines.push(value);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nlIdx;
+      while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nlIdx);
+        buffer = buffer.slice(nlIdx + 1);
+        await processLine(line);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) await processLine(buffer);
+    await dispatch();
+  } finally {
+    reader.releaseLock?.();
+  }
+
+  if (!sawTerminal) {
+    const err = new Error('Stream ended unexpectedly before completion.');
+    err.code = 'STREAM_INTERRUPTED';
+    throw err;
+  }
+
+  return completedPayload;
+}
+
 export const api = {
   getHealth: () => request('GET', '/api/health'),
   getSystemInfo: () => request('GET', '/api/system/info'),
@@ -158,8 +259,12 @@ export const api = {
     request('DELETE', `/api/sessions/${encodeURIComponent(sessionId)}?confirm=true`),
   generateSessionOpening: (sessionId, payload = {}, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/opening`, payload, options),
+  streamSessionOpening: (sessionId, payload = {}, options = {}) =>
+    consumeSsePost(`/api/sessions/${encodeURIComponent(sessionId)}/opening/stream`, payload, options),
   submitSessionTurn: (sessionId, payload, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, payload, options),
+  streamSessionTurn: (sessionId, payload, options = {}) =>
+    consumeSsePost(`/api/sessions/${encodeURIComponent(sessionId)}/turns/stream`, payload, options),
   regenerateLastTurn: (sessionId, payload = {}, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns/regenerate`, payload, options),
   summarizeSession: (sessionId, payload = {}, options = {}) =>

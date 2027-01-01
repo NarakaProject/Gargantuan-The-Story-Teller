@@ -974,6 +974,39 @@ select.text-input {
   border-left-color: var(--ink-muted);
 }
 
+.turn-card-provisional {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  border-left-style: solid;
+  border-left-color: var(--accent);
+}
+
+.streaming-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.streaming-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: gargantuan-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes gargantuan-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-dot {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
 .turn-header {
   display: flex;
   flex-wrap: wrap;

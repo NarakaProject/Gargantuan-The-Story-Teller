@@ -16,7 +16,8 @@
 | **M4.2.1** | Request-scoped DNS-pinned `providers/safe-http.js` SSRF hardening & Anthropic connectivity semantics | `c6cfa1a` |
 | **M5.0–M5.4** | Task-neutral `executeStructured()`, document excerpts, persistent story sessions (`turns.jsonl`/`summaries.jsonl`), `SAY`/`DO`/`EVENT`/`FREEFORM`, `#gameplay` UI, continuity summarization, composer fix | `0119226`, `ba1548c`, `35b254c`, `50a8425`, `e0d7e3b`, `baa98eb` |
 | **M5.5** | Narrative integrity hotfix: exact `S(n-1)` regeneration rollback, single-record `replacesTurnId` commit, continuity summary invalidation, `historyRevision` concurrency guards, `CharactersStore` shallow-copy fix, legacy recovery | `85f0765`, `a82aab5`, `9768cc0` |
-| **M5.5.1** | Summary dependency integrity hotfix: `provenance.dependsOnSummaryIds`, transitive invalidation, fail-closed cycle/malformed checks, Phase 2 `409 SUMMARY_SNAPSHOT_STALE` snapshot guard | *(current branch)* |
+| **M5.5.1** | Summary dependency integrity hotfix: `provenance.dependsOnSummaryIds`, transitive invalidation, fail-closed cycle/malformed checks, Phase 2 `409 SUMMARY_SNAPSHOT_STALE` snapshot guard | `f01d86c`, `31cb71e`, `de6880c` |
+| **M6** | Streaming narrative output: native SSE/NDJSON streaming across all 9 providers, `executeStructuredStream()`, incremental JSON narration extractor, SSE session endpoints, reading-first provisional streaming UI | *(current branch)* |
 
 ## M5.5 Architectural Changes
 1. **Deterministic State Reconstruction (`sessions/schema.js`):** Added `reconstructStateFromHistory()` replaying immutable `session.json` baseline + ordered active `turn` and `state_correction` records; added `historyRevision` and `activeLastTurnId` to state and metadata.
@@ -24,7 +25,6 @@
 3. **Continuity Summary Invalidation (`storage/sessions-store.js`, `sessions/service.js`):** `filterValidSummaries()` checks explicit `summary_invalidated` markers, `provenance.turnIds` membership in `activeTurns`, and legacy `coveredSeqRange.endSeq`. Invalidated summaries never enter prompts and persist across restarts.
 4. **Concurrency & Compatibility (`sessions/service.js`, `server/index.js`, `storage/characters-store.js`):** Regeneration accepts optional `{ idempotencyKey, expectedLastSeq }` (empty POST preserved), re-checks `archived`, `historyRevision`, and `activeLastTurnId` in Phase 2, persists manual state edits as `state_correction` records, and fixes shared default array mutation in `CharactersStore`.
 
-## Deferred / Not Yet Implemented (Out of M5.5 Scope)
-- **M6** (not started / not authorized in M5.5).
+## Deferred / Not Yet Implemented (Out of M6 Scope)
 - **M7** (portable secret-free export/re-import, backup/restore, and Response Previewer — `/api/exports*` returns `501 NOT_IMPLEMENTED`).
-- Streaming tokens, branching timelines, and semantic/vector retrieval remain deferred.
+- Branching timelines and semantic/vector retrieval remain deferred.

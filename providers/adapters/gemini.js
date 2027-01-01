@@ -5,6 +5,7 @@ import {
   normalizeHttpError,
   readBoundedUtf8Stream
 } from '../contract.js';
+import { consumeGeminiSseStream } from '../stream-parsers.js';
 
 /**
  * Official Google Gemini REST Adapter.
@@ -45,7 +46,7 @@ export function createGeminiAdapter({ fetchImpl = globalThis.fetch } = {}) {
       systemRole: true,
       temperature: true,
       maxOutputTokens: true,
-      streaming: false,
+      streaming: true,
       modelDiscovery: true
     }),
     seedModels: GEMINI_SEED_MODELS,
@@ -166,6 +167,65 @@ export function createGeminiAdapter({ fetchImpl = globalThis.fetch } = {}) {
           outputTokens: Number.isInteger(usageMeta.candidatesTokenCount) ? usageMeta.candidatesTokenCount : 0,
           totalTokens: Number.isInteger(usageMeta.totalTokenCount) ? usageMeta.totalTokenCount : 0
         },
+        latencyMs: Date.now() - startedAt,
+        generatedAt: new Date().toISOString()
+      };
+    },
+
+    async generateStream({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal, onTextDelta, onUsage }) {
+      const safeModel = normalizeGeminiModelId(modelId);
+      const endpoint = `${GEMINI_BASE}/${encodeURIComponent(safeModel)}:streamGenerateContent?alt=sse`;
+      const startedAt = Date.now();
+
+      const body = JSON.stringify({
+        systemInstruction: { parts: [{ text: prompt.system }] },
+        contents: [{ role: 'user', parts: [{ text: prompt.user }] }],
+        generationConfig: {
+          temperature,
+          maxOutputTokens,
+          responseMimeType: 'application/json'
+        }
+      });
+
+      let res;
+      try {
+        res = await fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+          },
+          body,
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', 'Gemini request was cancelled or timed out.');
+        }
+        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Failed to reach Gemini API.', { retryable: true });
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw normalizeHttpError(res.status, 'gemini', res.headers?.get?.('retry-after'));
+      }
+
+      const streamed = await consumeGeminiSseStream(res, {
+        signal,
+        onTextDelta,
+        onUsage,
+        maxBytes: MAX_RESPONSE_BYTES
+      });
+
+      return {
+        requestId,
+        providerId: 'gemini',
+        modelId: safeModel,
+        rawText: streamed.rawText,
+        finishReason: streamed.finishReason,
+        usage: streamed.usage,
         latencyMs: Date.now() - startedAt,
         generatedAt: new Date().toISOString()
       };

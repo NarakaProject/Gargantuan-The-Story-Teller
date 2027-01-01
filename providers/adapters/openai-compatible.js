@@ -7,6 +7,7 @@ import {
 } from '../contract.js';
 import { buildChatCompletionsUrl, buildModelsUrl } from '../endpoint-validator.js';
 import { createSafeFetch } from '../safe-http.js';
+import { consumeOpenAiSseStream } from '../stream-parsers.js';
 
 const PASSTHROUGH_ERROR_CODES = new Set([
   'INVALID_ENDPOINT_URL',
@@ -100,7 +101,7 @@ export function createOpenAiCompatibleAdapter({
       systemRole: true,
       temperature: true,
       maxOutputTokens: true,
-      streaming: false,
+      streaming: true,
       modelDiscovery: true
     }),
     seedModels: Object.freeze([...seedModels]),
@@ -238,6 +239,76 @@ export function createOpenAiCompatibleAdapter({
           outputTokens: Number.isInteger(data?.usage?.completion_tokens) ? data.usage.completion_tokens : 0,
           totalTokens: Number.isInteger(data?.usage?.total_tokens) ? data.usage.total_tokens : 0
         },
+        latencyMs: Date.now() - startedAt,
+        generatedAt: new Date().toISOString()
+      };
+    },
+
+    async generateStream({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey = null, signal, runtimeConfig = {}, onTextDelta, onUsage }) {
+      if (!isValidModelId(modelId)) {
+        throw makeProviderError(400, 'MODEL_UNSUPPORTED', `Invalid ${displayName} model ID.`);
+      }
+      const url = fixedBaseUrl
+        ? `${fixedBaseUrl}/chat/completions`
+        : buildChatCompletionsUrl(resolveBaseUrl(runtimeConfig), urlOptions(runtimeConfig));
+      const doFetch = getTransportFetch(runtimeConfig);
+      const startedAt = Date.now();
+
+      const body = JSON.stringify({
+        model: modelId,
+        stream: true,
+        messages: [
+          { role: 'system', content: prompt.system },
+          { role: 'user', content: prompt.user }
+        ],
+        temperature,
+        max_tokens: maxOutputTokens
+      });
+
+      let res;
+      try {
+        res = await doFetch(url, {
+          method: 'POST',
+          headers: {
+            ...buildAuthHeaders(apiKey, supportsAttributionHeaders ? runtimeConfig : {}),
+            Accept: 'text/event-stream',
+            'Content-Type': 'application/json'
+          },
+          body,
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
+        }
+        throw makeProviderError(503, endpointScope === 'local' ? 'ENDPOINT_UNREACHABLE' : 'PROVIDER_UNAVAILABLE', `Failed to reach ${displayName} endpoint.`, { retryable: true });
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
+      }
+
+      const streamed = await consumeOpenAiSseStream(res, {
+        providerId,
+        displayName,
+        signal,
+        onTextDelta,
+        onUsage,
+        maxBytes: MAX_RESPONSE_BYTES
+      });
+
+      return {
+        requestId,
+        providerId,
+        modelId,
+        rawText: streamed.rawText,
+        finishReason: streamed.finishReason,
+        usage: streamed.usage,
         latencyMs: Date.now() - startedAt,
         generatedAt: new Date().toISOString()
       };

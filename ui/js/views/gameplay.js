@@ -38,6 +38,14 @@ export function createGameplayController({ showToast }) {
     submitting: false,
     summarizing: false,
     activeAbort: null,
+    // M6 Streaming provisional display state (never persisted until server confirms)
+    streaming: false,
+    streamToken: 0,
+    streamMode: 'do',
+    streamPlayerInput: '',
+    streamDeliveryMode: 'stream',
+    streamText: '',
+    streamRafPending: false,
     // Drawer & manual state correction
     drawerOpen: false,
     editingState: false,
@@ -49,9 +57,63 @@ export function createGameplayController({ showToast }) {
 
   let containerRef = null;
   let savedRefs = null;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('hashchange', () => {
+      if (window.location.hash !== '#gameplay' && localState.streaming) {
+        abortActiveStream();
+        localState.failedRetryAvailable = true;
+      }
+    });
+  }
 
   function renderCurrent() {
     if (containerRef && savedRefs) renderInto(containerRef, savedRefs);
+  }
+
+  function clearStreamState() {
+    localState.streaming = false;
+    localState.streamPlayerInput = '';
+    localState.streamText = '';
+    localState.streamDeliveryMode = 'stream';
+    localState.streamRafPending = false;
+  }
+
+  function abortActiveStream() {
+    localState.streamToken += 1;
+    if (localState.activeAbort) {
+      localState.activeAbort.abort();
+      localState.activeAbort = null;
+    }
+    localState.submitting = false;
+    clearStreamState();
+  }
+
+  function flushProvisionalStreamDom() {
+    localState.streamRafPending = false;
+    if (!containerRef || !localState.streaming) return;
+    const node = containerRef.querySelector('#streaming-turn-narration');
+    if (node) {
+      const nearBottom = (window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 160);
+      node.textContent = localState.streamText;
+      if (nearBottom) {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });
+      }
+    }
+    const badge = containerRef.querySelector('#streaming-delivery-label');
+    if (badge) {
+      badge.textContent = localState.streamDeliveryMode === 'fallback_non_streaming'
+        ? t('gameplay.fallbackBadge')
+        : t('gameplay.streamingBadge');
+    }
+  }
+
+  function scheduleProvisionalStreamFlush() {
+    if (localState.streamRafPending) return;
+    localState.streamRafPending = true;
+    const raf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : (fn) => setTimeout(fn, 16);
+    raf(flushProvisionalStreamDom);
   }
 
   async function refreshList() {
@@ -72,6 +134,9 @@ export function createGameplayController({ showToast }) {
   }
 
   async function openSession(sessionId) {
+    if (localState.activeSessionId && localState.activeSessionId !== sessionId) {
+      abortActiveStream();
+    }
     localState.activeSessionId = sessionId;
     localState.loading = true;
     localState.error = null;
@@ -93,6 +158,7 @@ export function createGameplayController({ showToast }) {
   }
 
   function closeSessionToList() {
+    abortActiveStream();
     localState.activeSessionId = null;
     localState.sessionData = null;
     localState.drawerOpen = false;
@@ -103,24 +169,85 @@ export function createGameplayController({ showToast }) {
 
   async function handleGenerateOpening(useCustom = false) {
     if (!localState.activeSessionId || localState.submitting) return;
+    const targetSessionId = localState.activeSessionId;
+    const myToken = ++localState.streamToken;
     localState.error = null;
     localState.submitting = true;
     const ac = new AbortController();
     localState.activeAbort = ac;
-    renderCurrent();
-    try {
-      const payload = useCustom ? { customOpening: localState.customOpeningText.trim() } : {};
-      await api.generateSessionOpening(localState.activeSessionId, payload, { signal: ac.signal });
-      localState.customOpeningOpen = false;
-      localState.customOpeningText = '';
-      showToast(t('gameplay.openingReadyToast'));
-      await openSession(localState.activeSessionId);
-    } catch (err) {
-      localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('gameplay.turnError'));
-    } finally {
-      localState.submitting = false;
-      localState.activeAbort = null;
+
+    if (useCustom) {
       renderCurrent();
+      try {
+        await api.generateSessionOpening(targetSessionId, { customOpening: localState.customOpeningText.trim() }, { signal: ac.signal });
+        if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+        localState.customOpeningOpen = false;
+        localState.customOpeningText = '';
+        showToast(t('gameplay.openingReadyToast'));
+        await openSession(targetSessionId);
+      } catch (err) {
+        if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+        localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('gameplay.turnError'));
+      } finally {
+        if (myToken === localState.streamToken) {
+          localState.submitting = false;
+          localState.activeAbort = null;
+          renderCurrent();
+        }
+      }
+      return;
+    }
+
+    // Streamed AI opening scene
+    localState.streaming = true;
+    localState.streamMode = 'opening';
+    localState.streamPlayerInput = '';
+    localState.streamText = '';
+    localState.streamDeliveryMode = 'stream';
+    renderCurrent();
+
+    let streamError = null;
+    let completed = false;
+    try {
+      await api.streamSessionOpening(targetSessionId, {}, {
+        signal: ac.signal,
+        onEvent: (eventName, data) => {
+          if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+          if (eventName === 'generation_started') {
+            localState.streamDeliveryMode = data.deliveryMode || 'stream';
+            scheduleProvisionalStreamFlush();
+          } else if (eventName === 'text_delta' && typeof data.text === 'string') {
+            localState.streamText += data.text;
+            scheduleProvisionalStreamFlush();
+          } else if (eventName === 'generation_completed') {
+            completed = true;
+          } else if (eventName === 'generation_failed') {
+            streamError = new Error(data.message || t('gameplay.turnError'));
+          } else if (eventName === 'generation_cancelled') {
+            streamError = new DOMException(data.message || 'Cancelled', 'AbortError');
+          }
+        }
+      });
+      if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+      if (streamError) throw streamError;
+      if (!completed) throw new Error(t('gameplay.streamInterrupted'));
+      clearStreamState();
+      showToast(t('gameplay.openingReadyToast'));
+      await openSession(targetSessionId);
+    } catch (err) {
+      if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+      clearStreamState();
+      localState.error = err.name === 'AbortError'
+        ? t('gameplay.cancelledNotice')
+        : err.code === 'STREAM_INTERRUPTED'
+          ? t('gameplay.streamInterrupted')
+          : (err.message || t('gameplay.turnError'));
+    } finally {
+      if (myToken === localState.streamToken) {
+        localState.submitting = false;
+        localState.activeAbort = null;
+        renderCurrent();
+      }
     }
   }
 
@@ -129,40 +256,80 @@ export function createGameplayController({ showToast }) {
     const text = localState.inputText.trim();
     if (!text) return;
 
+    const targetSessionId = localState.activeSessionId;
+    const myToken = ++localState.streamToken;
     const idemKey = (isRetry && localState.pendingIdempotencyKey)
       ? localState.pendingIdempotencyKey
       : (localState.pendingIdempotencyKey || makeIdempotencyKey('turn'));
     localState.pendingIdempotencyKey = idemKey;
     localState.error = null;
     localState.submitting = true;
+    localState.streaming = true;
+    localState.streamMode = localState.mode;
+    localState.streamPlayerInput = text;
+    localState.streamText = '';
+    localState.streamDeliveryMode = 'stream';
     const ac = new AbortController();
     localState.activeAbort = ac;
     renderCurrent();
 
+    let streamError = null;
+    let completed = false;
     try {
-      await api.submitSessionTurn(
-        localState.activeSessionId,
+      await api.streamSessionTurn(
+        targetSessionId,
         {
           mode: localState.mode,
           input: text,
           idempotencyKey: idemKey,
           expectedLastSeq: localState.sessionData?.metadata?.lastSeq ?? undefined
         },
-        { signal: ac.signal }
+        {
+          signal: ac.signal,
+          onEvent: (eventName, data) => {
+            if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+            if (eventName === 'generation_started') {
+              localState.streamDeliveryMode = data.deliveryMode || 'stream';
+              scheduleProvisionalStreamFlush();
+            } else if (eventName === 'text_delta' && typeof data.text === 'string') {
+              localState.streamText += data.text;
+              scheduleProvisionalStreamFlush();
+            } else if (eventName === 'generation_completed') {
+              completed = true;
+            } else if (eventName === 'generation_failed') {
+              streamError = new Error(data.message || t('gameplay.turnError'));
+            } else if (eventName === 'generation_cancelled') {
+              streamError = new DOMException(data.message || 'Cancelled', 'AbortError');
+            }
+          }
+        }
       );
-      // Clear input ONLY after confirmed persistence!
+      if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+      if (streamError) throw streamError;
+      if (!completed) throw new Error(t('gameplay.streamInterrupted'));
+
+      // Clear input ONLY after confirmed authoritative commit!
+      clearStreamState();
       localState.inputText = '';
       localState.pendingIdempotencyKey = null;
       localState.failedRetryAvailable = false;
-      await openSession(localState.activeSessionId);
+      await openSession(targetSessionId);
     } catch (err) {
+      if (myToken !== localState.streamToken || targetSessionId !== localState.activeSessionId) return;
+      clearStreamState();
       // Preserve player input & idempotency key for safe retry!
       localState.failedRetryAvailable = true;
-      localState.error = err.name === 'AbortError' ? t('gameplay.cancelledNotice') : (err.message || t('gameplay.turnError'));
+      localState.error = err.name === 'AbortError'
+        ? t('gameplay.cancelledNotice')
+        : err.code === 'STREAM_INTERRUPTED'
+          ? t('gameplay.streamInterrupted')
+          : (err.message || t('gameplay.turnError'));
     } finally {
-      localState.submitting = false;
-      localState.activeAbort = null;
-      renderCurrent();
+      if (myToken === localState.streamToken) {
+        localState.submitting = false;
+        localState.activeAbort = null;
+        renderCurrent();
+      }
     }
   }
 
@@ -457,6 +624,31 @@ export function createGameplayController({ showToast }) {
     ]);
   }
 
+  function renderProvisionalTurnCard() {
+    if (!localState.streaming) return null;
+    const modeLabel = t(`gameplay.mode_${localState.streamMode || 'do'}`);
+    const badgeText = localState.streamDeliveryMode === 'fallback_non_streaming'
+      ? t('gameplay.fallbackBadge')
+      : t('gameplay.streamingBadge');
+    return el('article', {
+      className: `turn-card turn-card-provisional turn-mode-${localState.streamMode || 'do'}`,
+      id: 'streaming-turn-card',
+      'aria-live': 'polite'
+    }, [
+      el('div', { className: 'turn-header' }, [
+        el('span', { className: 'turn-mode-tag mono', text: modeLabel }),
+        el('span', { className: 'tag-chip mono streaming-badge' }, [
+          el('span', { className: 'streaming-dot', 'aria-hidden': 'true' }),
+          el('span', { id: 'streaming-delivery-label', text: badgeText })
+        ])
+      ]),
+      localState.streamPlayerInput
+        ? el('p', { className: 'turn-player-input', text: localState.streamPlayerInput })
+        : null,
+      el('div', { className: 'turn-narration', id: 'streaming-turn-narration', text: localState.streamText })
+    ]);
+  }
+
   function renderSessionView() {
     const sd = localState.sessionData;
     const meta = sd.metadata;
@@ -510,10 +702,15 @@ export function createGameplayController({ showToast }) {
                 }),
                 localState.submitting
                   ? el('button', {
+                      id: 'cancel-stream-btn',
                       type: 'button',
                       className: 'btn btn-secondary',
-                      text: t('library.cancelBtn'),
-                      onClick: () => localState.activeAbort?.abort()
+                      text: t('gameplay.cancelBtn'),
+                      onClick: () => {
+                        abortActiveStream();
+                        localState.error = t('gameplay.cancelledNotice');
+                        renderCurrent();
+                      }
                     })
                   : null
               ]),
@@ -545,7 +742,8 @@ export function createGameplayController({ showToast }) {
                 : null
             ])
           : null,
-        ...sd.turns.map(renderTurnCard)
+        ...sd.turns.map(renderTurnCard),
+        renderProvisionalTurnCard()
       ]),
       sd.turns.length > 0
         ? el('section', { className: 'panel composer-box', id: 'turn-composer' }, [
@@ -607,10 +805,16 @@ export function createGameplayController({ showToast }) {
                 : null,
               localState.submitting
                 ? el('button', {
+                    id: 'cancel-stream-btn',
                     type: 'button',
                     className: 'btn btn-secondary',
-                    text: t('library.cancelBtn'),
-                    onClick: () => localState.activeAbort?.abort()
+                    text: t('gameplay.cancelBtn'),
+                    onClick: () => {
+                      abortActiveStream();
+                      localState.failedRetryAvailable = true;
+                      localState.error = t('gameplay.cancelledNotice');
+                      renderCurrent();
+                    }
                   })
                 : null,
               el('button', {

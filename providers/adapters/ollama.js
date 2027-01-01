@@ -7,6 +7,7 @@ import {
 } from '../contract.js';
 import { buildOllamaChatUrl, buildOllamaTagsUrl } from '../endpoint-validator.js';
 import { createSafeFetch } from '../safe-http.js';
+import { consumeOllamaNdjsonStream } from '../stream-parsers.js';
 
 const PASSTHROUGH_ERROR_CODES = new Set([
   'INVALID_ENDPOINT_URL',
@@ -77,7 +78,7 @@ export function createOllamaAdapter({
       systemRole: true,
       temperature: true,
       maxOutputTokens: true,
-      streaming: false,
+      streaming: true,
       modelDiscovery: true
     }),
     seedModels: Object.freeze([]),
@@ -216,6 +217,74 @@ export function createOllamaAdapter({
           outputTokens,
           totalTokens: inputTokens + outputTokens
         },
+        latencyMs: Date.now() - startedAt,
+        generatedAt: new Date().toISOString()
+      };
+    },
+
+    async generateStream({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey = null, signal, runtimeConfig = {}, onTextDelta, onUsage }) {
+      if (!isValidModelId(modelId)) {
+        throw makeProviderError(400, 'MODEL_UNSUPPORTED', `Invalid ${displayName} model ID.`);
+      }
+      const url = buildOllamaChatUrl(resolveBaseUrl(runtimeConfig), {
+        endpointScope: 'local',
+        allowLan: Boolean(runtimeConfig.allowLan)
+      });
+      const doFetch = getTransportFetch(runtimeConfig);
+      const startedAt = Date.now();
+
+      const body = JSON.stringify({
+        model: modelId,
+        stream: true,
+        messages: [
+          { role: 'system', content: prompt.system },
+          { role: 'user', content: prompt.user }
+        ],
+        options: {
+          temperature,
+          num_predict: maxOutputTokens
+        }
+      });
+
+      let res;
+      try {
+        res = await doFetch(url, {
+          method: 'POST',
+          headers: buildHeaders(apiKey, { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }),
+          body,
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (error?.code && PASSTHROUGH_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', `${displayName} request was cancelled or timed out.`);
+        }
+        throw makeProviderError(503, 'ENDPOINT_UNREACHABLE', `Could not reach ${displayName} at the configured endpoint.`, { retryable: true });
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw normalizeHttpError(res.status, providerId, res.headers?.get?.('retry-after'));
+      }
+
+      const streamed = await consumeOllamaNdjsonStream(res, {
+        displayName,
+        signal,
+        onTextDelta,
+        onUsage,
+        maxBytes: MAX_RESPONSE_BYTES
+      });
+
+      return {
+        requestId,
+        providerId,
+        modelId,
+        rawText: streamed.rawText,
+        finishReason: streamed.finishReason,
+        usage: streamed.usage,
         latencyMs: Date.now() - startedAt,
         generatedAt: new Date().toISOString()
       };

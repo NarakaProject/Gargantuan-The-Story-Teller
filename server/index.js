@@ -496,6 +496,55 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     sendJson(res, 200, { ...result, requestId });
   });
 
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/opening\/stream$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onClose);
+    let sseOpen = false;
+    const ensureSse = () => {
+      if (sseOpen || res.writableEnded || res.destroyed) return;
+      sseOpen = true;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Request-Id': requestId
+      });
+      res.flushHeaders?.();
+    };
+    const writeEvent = (event, data) => {
+      if (res.writableEnded || res.destroyed) return;
+      ensureSse();
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    try {
+      await sessionsService.generateOpeningStream(params.sessionId, body, {
+        signal: reqAbort.signal,
+        onEvent: (evt) => {
+          const { type, ...rest } = evt;
+          writeEvent(type, rest);
+        }
+      });
+      if (sseOpen && !res.writableEnded) res.end();
+    } catch (error) {
+      if (!sseOpen) throw error;
+      if (error?.code === 'REQUEST_CANCELLED' || reqAbort.signal.aborted) {
+        writeEvent('generation_cancelled', { code: 'REQUEST_CANCELLED', message: error?.message || 'Generation cancelled.' });
+      } else {
+        writeEvent('generation_failed', {
+          code: error?.code || 'GENERATION_FAILED',
+          message: error?.message || 'Generation failed.',
+          statusCode: error?.statusCode || 500
+        });
+      }
+      if (!res.writableEnded) res.end();
+    } finally {
+      res.removeListener('close', onClose);
+    }
+  });
+
   router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/opening$/, async (req, res, { requestId, params }) => {
     const body = await readJsonBody(req, config.maxBodyBytes);
     const reqAbort = new AbortController();
@@ -524,6 +573,55 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
       sendJson(res, result.deduplicated ? 200 : 201, { ...result, requestId });
     } finally {
       res.removeListener('close', onResClose);
+    }
+  });
+
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/turns\/stream$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onClose);
+    let sseOpen = false;
+    const ensureSse = () => {
+      if (sseOpen || res.writableEnded || res.destroyed) return;
+      sseOpen = true;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Request-Id': requestId
+      });
+      res.flushHeaders?.();
+    };
+    const writeEvent = (event, data) => {
+      if (res.writableEnded || res.destroyed) return;
+      ensureSse();
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    try {
+      await sessionsService.submitTurnStream(params.sessionId, body, {
+        signal: reqAbort.signal,
+        onEvent: (evt) => {
+          const { type, ...rest } = evt;
+          writeEvent(type, rest);
+        }
+      });
+      if (sseOpen && !res.writableEnded) res.end();
+    } catch (error) {
+      if (!sseOpen) throw error;
+      if (error?.code === 'REQUEST_CANCELLED' || reqAbort.signal.aborted) {
+        writeEvent('generation_cancelled', { code: 'REQUEST_CANCELLED', message: error?.message || 'Generation cancelled.' });
+      } else {
+        writeEvent('generation_failed', {
+          code: error?.code || 'GENERATION_FAILED',
+          message: error?.message || 'Generation failed.',
+          statusCode: error?.statusCode || 500
+        });
+      }
+      if (!res.writableEnded) res.end();
+    } finally {
+      res.removeListener('close', onClose);
     }
   });
 

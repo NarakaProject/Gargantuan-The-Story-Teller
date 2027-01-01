@@ -1,6 +1,6 @@
 # Security Policy & Architecture
 
-## 1. Active Protections (M1–M5.5.1)
+## 1. Active Protections (M1–M6)
 - **Loopback-only HTTP server** (`127.0.0.1`, `::1`, `localhost`), `Host`/`Origin`/`Sec-Fetch-Site` validation, strict CSP (`connect-src 'self'`, `script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `CORP: same-origin`, `Cache-Control: no-store` on API JSON.
 - **Credential Vault (M4):**
   - Async `crypto.scrypt` (`N=131072`, `r=8`, `p=1`, `maxmem=320 MiB`, strict bounds before KDF execution).
@@ -18,6 +18,7 @@
   - Generated narrative content and learned character knowledge never overwrite source Narrative Packs or approved character definitions.
   - Proposed state deltas are strictly validated and filtered (`validateAndApplyStateDelta()`); forbidden prototype keys are rejected; malformed prose falls back safely without mutating state.
   - Single-record `replacesTurnId` regeneration commit, `reconstructStateFromHistory()` rollback to exact `S(n-1)`, `historyRevision` + `activeLastTurnId` concurrency guards, mid-flight `archived` rejection, append-only `dependsOnSummaryIds` dependency graph with fail-closed cycle/malformed validation and transitive invalidation, and Phase 2 `409 SUMMARY_SNAPSHOT_STALE` summarization commit checks prevent stale or superseded narrative effects from contaminating active state or prompts.
+  - **Streaming Output Boundaries (M6):** Streaming SSE routes (`POST /api/sessions/:sessionId/{opening,turns}/stream`) run bounded UTF-8 decoders (`256 KiB` cap), never expose credentials or raw transport metadata in events, never rotate or fall back after emitting deltas, abort upstream generation on disconnect, stream only decoded `"narration"` text via `textContent` (zero raw JSON), and never persist partial output or unvalidated state deltas.
 - **Authoritative State Ownership (M3/M4):**
   - Server owns `chainId`, `parentIntegrationId`, `revision`, `origin`, `epistemicStatus`, `state`, and `canonSnapshotHash`.
   - Model outputs remain `pending_review` / `unresolved` proposals requiring explicit approval.

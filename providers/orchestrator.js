@@ -804,6 +804,331 @@ export class ProviderOrchestrator {
   }
 
   /**
+   * Task-neutral streaming structured execution engine (M6.0).
+   *
+   * Reuses provider selection, credential pools, round-robin rotation, cooldowns,
+   * optional-key local execution, concurrency permits, vault leases, timeouts,
+   * and AbortSignal composition.
+   *
+   * Normalized event types emitted to `onEvent`:
+   *   - `{ type: 'start', requestId, providerId, modelId, deliveryMode }`
+   *   - `{ type: 'text_delta', text }`
+   *   - `{ type: 'usage', usage }`
+   *   - `{ type: 'warning', message }`
+   *   - `{ type: 'complete', deliveryMode, finishReason, usage, modelId, providerId, latencyMs }`
+   *   - `{ type: 'error', code, message, statusCode }`
+   *
+   * Guarantees:
+   * - Never rotates credentials or falls back to non-streaming AFTER any `text_delta` is emitted.
+   * - Never exposes API keys, auth headers, or raw transport metadata in events.
+   * - Runs `parseOutput` against the complete accumulated raw response before returning.
+   */
+  async executeStructuredStream(options) {
+    const {
+      requestId,
+      task = 'generic_structured_stream',
+      prompt,
+      parseOutput = (rawText) => ({ output: rawText, warnings: [] }),
+      signal = null,
+      onEvent = () => {}
+    } = options || {};
+
+    if (!prompt || typeof prompt.system !== 'string' || typeof prompt.user !== 'string') {
+      throw makeProviderError(400, 'INVALID_INPUT', 'Streaming execution requires prompt.system and prompt.user strings.');
+    }
+
+    const cfg = this.configStore.getSnapshot();
+    const providerId = options?.providerId || cfg.activeProviderId;
+    const adapter = getProviderAdapter(providerId, this.customAdapters);
+    const pcfg = cfg.providers[providerId];
+    const isOptionalKey = Boolean(adapter.apiKeyOptional);
+
+    if (!isOptionalKey && this.vaultService.state !== 'unlocked') {
+      if (this.vaultService.state === 'uninitialized') {
+        throw makeProviderError(428, 'VAULT_UNINITIALIZED', 'Credential vault has not been initialized yet.');
+      }
+      throw makeProviderError(423, 'VAULT_LOCKED', 'Credential vault is locked. Unlock it first.');
+    }
+    if (!pcfg?.enabled) {
+      throw makeProviderError(400, 'PROVIDER_DISABLED', `Provider "${providerId}" is currently disabled.`);
+    }
+    if (!pcfg.modelId) {
+      throw makeProviderError(400, 'MODEL_UNSUPPORTED', `No model configured for provider "${providerId}".`);
+    }
+
+    const supportsNativeStream = typeof adapter.generateStream === 'function' && adapter.capabilities?.streaming !== false;
+    const deliveryMode = supportsNativeStream ? 'stream' : 'fallback_non_streaming';
+
+    const temperature = typeof options?.temperature === 'number' && Number.isFinite(options.temperature)
+      ? Math.min(1.5, Math.max(0, options.temperature))
+      : pcfg.temperature;
+    const maxOutputTokens = Number.isInteger(options?.maxOutputTokens)
+      ? Math.min(4096, Math.max(128, options.maxOutputTokens))
+      : pcfg.maxOutputTokens;
+
+    const candidates = await this.withSelectionLock(async () => {
+      const list = this.getOrderedPoolCandidates(providerId);
+      if (pcfg.selectionMode === 'auto' && list.length > 0) {
+        await this.configStore.advancePoolCursor(providerId, pcfg.poolCursor + 1);
+      }
+      return list;
+    });
+
+    if (!isOptionalKey && candidates.length === 0) {
+      throw makeProviderError(429, 'NO_ELIGIBLE_CREDENTIAL', `No eligible credential available for provider "${providerId}".`);
+    }
+
+    const release = this.acquirePermit(providerId);
+    const totalController = new AbortController();
+    const totalTimer = setTimeout(() => totalController.abort(new Error('total_deadline')), this.totalDeadlineMs);
+    totalTimer.unref?.();
+    const startedAt = Date.now();
+    const maxTries = candidates.length > 0 ? Math.min(candidates.length, MAX_POOL_ROTATION_ATTEMPTS) : 1;
+    let lastErr = null;
+    let attemptsMade = 0;
+    let emittedAnyDelta = false;
+    let startEmitted = false;
+
+    const emitStart = () => {
+      if (startEmitted) return;
+      startEmitted = true;
+      onEvent({
+        type: 'start',
+        requestId,
+        providerId,
+        modelId: pcfg.modelId,
+        deliveryMode
+      });
+      if (!supportsNativeStream) {
+        onEvent({
+          type: 'warning',
+          message: `Provider "${providerId}" does not support native streaming; using non-streaming fallback.`
+        });
+      }
+    };
+
+    const emitDelta = (text) => {
+      if (!text) return;
+      emittedAnyDelta = true;
+      onEvent({ type: 'text_delta', text });
+    };
+
+    const emitUsage = (usage) => {
+      if (!usage) return;
+      onEvent({ type: 'usage', usage });
+    };
+
+    const buildMeta = (rawRes, credentialId, parsedWarnings) => ({
+      task,
+      providerId,
+      credentialId,
+      modelId: rawRes.modelId,
+      deliveryMode,
+      promptVersion: prompt.promptVersion || null,
+      contextManifestHash: prompt.contextManifestHash || null,
+      finishReason: rawRes.finishReason,
+      usage: rawRes.usage,
+      latencyMs: rawRes.latencyMs,
+      warnings: [
+        ...(Array.isArray(prompt.warnings) ? prompt.warnings : []),
+        ...(!supportsNativeStream ? [`Provider "${providerId}" used non-streaming fallback.`] : []),
+        ...(Array.isArray(parsedWarnings) ? parsedWarnings : [])
+      ],
+      generatedAt: rawRes.generatedAt
+    });
+
+    const invokeAdapter = async ({ apiKey, attemptSignal }) => {
+      if (supportsNativeStream) {
+        return adapter.generateStream({
+          requestId,
+          modelId: pcfg.modelId,
+          prompt,
+          temperature,
+          maxOutputTokens,
+          apiKey,
+          signal: attemptSignal,
+          runtimeConfig: pcfg,
+          onTextDelta: emitDelta,
+          onUsage: emitUsage
+        });
+      }
+      const rawRes = await adapter.generate({
+        requestId,
+        modelId: pcfg.modelId,
+        prompt,
+        temperature,
+        maxOutputTokens,
+        apiKey,
+        signal: attemptSignal,
+        runtimeConfig: pcfg
+      });
+      if (rawRes.usage) emitUsage(rawRes.usage);
+      if (rawRes.rawText) emitDelta(rawRes.rawText);
+      return rawRes;
+    };
+
+    try {
+      const baseSignal = combineSignals([signal, this.shutdownSignal, totalController.signal]);
+      emitStart();
+
+      // Optional-key local execution when vault is locked or no credentials stored
+      if (isOptionalKey && candidates.length === 0) {
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(new Error('attempt_timeout')), this.attemptTimeoutMs);
+        attemptTimer.unref?.();
+        attemptsMade = 1;
+        try {
+          const attemptSignal = combineSignals([baseSignal, attemptController.signal]);
+          const rawRes = await invokeAdapter({ apiKey: null, attemptSignal });
+          const parsed = parseOutput(rawRes.rawText, rawRes);
+          onEvent({
+            type: 'complete',
+            deliveryMode,
+            finishReason: rawRes.finishReason,
+            usage: rawRes.usage,
+            modelId: rawRes.modelId,
+            providerId,
+            latencyMs: Date.now() - startedAt
+          });
+          this.logger?.info('Local provider stream succeeded', {
+            requestId,
+            task,
+            providerId,
+            modelId: rawRes.modelId,
+            deliveryMode,
+            latencyMs: Date.now() - startedAt,
+            usage: rawRes.usage
+          });
+          return {
+            requestId,
+            status: 'ok',
+            deliveryMode,
+            output: parsed.output,
+            rawText: rawRes.rawText,
+            meta: buildMeta(rawRes, null, parsed.warnings)
+          };
+        } catch (error) {
+          if (baseSignal?.aborted || error?.code === 'REQUEST_CANCELLED') {
+            throw makeProviderError(499, 'REQUEST_CANCELLED', error.message || 'Provider stream cancelled.');
+          }
+          if (attemptController.signal.aborted) {
+            throw makeProviderError(504, 'REQUEST_TIMEOUT', 'Provider stream timed out.');
+          }
+          throw error;
+        } finally {
+          clearTimeout(attemptTimer);
+        }
+      }
+
+      for (let idx = 0; idx < maxTries; idx += 1) {
+        const candidate = candidates[idx];
+        if (baseSignal?.aborted) {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', 'Provider stream was cancelled.');
+        }
+
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(new Error('attempt_timeout')), this.attemptTimeoutMs);
+        attemptTimer.unref?.();
+        attemptsMade += 1;
+
+        try {
+          const result = await this.vaultService.withCredential(candidate.id, async (cred, vaultSignal) => {
+            if (cred.providerId !== providerId) {
+              throw makeProviderError(409, 'CREDENTIAL_PROVIDER_MISMATCH', 'Credential belongs to a different provider.');
+            }
+            const attemptSignal = combineSignals([baseSignal, vaultSignal, attemptController.signal]);
+            const rawRes = await invokeAdapter({ apiKey: cred.apiKey, attemptSignal });
+            const parsed = parseOutput(rawRes.rawText, rawRes);
+            return { rawRes, parsed };
+          });
+
+          await this.recordSuccess(candidate.id);
+          this.vaultService.touchActivity();
+          onEvent({
+            type: 'complete',
+            deliveryMode,
+            finishReason: result.rawRes.finishReason,
+            usage: result.rawRes.usage,
+            modelId: result.rawRes.modelId,
+            providerId,
+            latencyMs: Date.now() - startedAt
+          });
+          this.logger?.info('Provider stream succeeded', {
+            requestId,
+            task,
+            providerId,
+            credentialId: candidate.id,
+            modelId: result.rawRes.modelId,
+            deliveryMode,
+            latencyMs: Date.now() - startedAt,
+            attempts: attemptsMade,
+            usage: result.rawRes.usage
+          });
+
+          return {
+            requestId,
+            status: 'ok',
+            deliveryMode,
+            output: result.parsed.output,
+            rawText: result.rawRes.rawText,
+            meta: buildMeta(result.rawRes, candidate.id, result.parsed.warnings)
+          };
+        } catch (error) {
+          lastErr = error;
+          if (baseSignal?.aborted || error?.code === 'REQUEST_CANCELLED' || error?.code === 'VAULT_LOCKED') {
+            throw makeProviderError(
+              error?.code === 'VAULT_LOCKED' ? 423 : 499,
+              error?.code === 'VAULT_LOCKED' ? 'VAULT_LOCKED' : 'REQUEST_CANCELLED',
+              error.message || 'Provider stream cancelled.'
+            );
+          }
+          if (attemptController.signal.aborted) {
+            throw makeProviderError(504, 'REQUEST_TIMEOUT', 'Provider stream timed out.');
+          }
+
+          const action = await this.recordFailure(candidate.id, error);
+          const hasNext = idx + 1 < maxTries;
+          // NEVER rotate after emitting partial text deltas to the player!
+          if (emittedAnyDelta || action === 'abort' || !hasNext) {
+            throw error;
+          }
+          if (action === 'retry_or_rotate') {
+            const remaining = this.totalDeadlineMs - (Date.now() - startedAt);
+            const delayMs = Math.min(750 + Math.floor(Math.random() * 200), Math.max(0, remaining - 100));
+            if (delayMs > 0) await sleepWithAbort(delayMs, baseSignal);
+          }
+        } finally {
+          clearTimeout(attemptTimer);
+        }
+      }
+
+      throw lastErr || makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Provider stream failed.');
+    } catch (error) {
+      onEvent({
+        type: 'error',
+        code: error.code || 'PROVIDER_ERROR',
+        message: error.message || 'Provider stream failed.',
+        statusCode: error.statusCode || 502
+      });
+      this.logger?.warn('Provider stream failed', {
+        requestId,
+        task,
+        providerId,
+        modelId: pcfg.modelId,
+        deliveryMode,
+        latencyMs: Date.now() - startedAt,
+        attempts: attemptsMade,
+        emittedAnyDelta,
+        errorCode: error.code || 'PROVIDER_ERROR'
+      });
+      throw error;
+    } finally {
+      clearTimeout(totalTimer);
+      release();
+    }
+  }
+
+  /**
    * M3 Character Integration convenience wrapper around executeStructured().
    */
   async generate(request) {

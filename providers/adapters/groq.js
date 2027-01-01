@@ -5,6 +5,7 @@ import {
   normalizeHttpError,
   readBoundedUtf8Stream
 } from '../contract.js';
+import { consumeOpenAiSseStream } from '../stream-parsers.js';
 
 /**
  * Official Groq REST Adapter (OpenAI-compatible endpoint).
@@ -36,7 +37,7 @@ export function createGroqAdapter({ fetchImpl = globalThis.fetch } = {}) {
       systemRole: true,
       temperature: true,
       maxOutputTokens: true,
-      streaming: false,
+      streaming: true,
       modelDiscovery: true
     }),
     seedModels: GROQ_SEED_MODELS,
@@ -145,6 +146,69 @@ export function createGroqAdapter({ fetchImpl = globalThis.fetch } = {}) {
           outputTokens: Number.isInteger(data?.usage?.completion_tokens) ? data.usage.completion_tokens : 0,
           totalTokens: Number.isInteger(data?.usage?.total_tokens) ? data.usage.total_tokens : 0
         },
+        latencyMs: Date.now() - startedAt,
+        generatedAt: new Date().toISOString()
+      };
+    },
+
+    async generateStream({ requestId, modelId, prompt, temperature = 0.7, maxOutputTokens = 1200, apiKey, signal, onTextDelta, onUsage }) {
+      if (!isValidModelId(modelId)) {
+        throw makeProviderError(400, 'MODEL_UNSUPPORTED', 'Invalid Groq model ID.');
+      }
+      const startedAt = Date.now();
+      const body = JSON.stringify({
+        model: modelId,
+        stream: true,
+        messages: [
+          { role: 'system', content: prompt.system },
+          { role: 'user', content: prompt.user }
+        ],
+        temperature,
+        max_tokens: maxOutputTokens,
+        response_format: { type: 'json_object' }
+      });
+
+      let res;
+      try {
+        res = await fetchImpl(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+          },
+          body,
+          redirect: 'error',
+          signal
+        });
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throw makeProviderError(499, 'REQUEST_CANCELLED', 'Groq request was cancelled or timed out.');
+        }
+        throw makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Failed to reach Groq API.', { retryable: true });
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw normalizeHttpError(res.status, 'groq', res.headers?.get?.('retry-after'));
+      }
+
+      const streamed = await consumeOpenAiSseStream(res, {
+        providerId: 'groq',
+        displayName: 'Groq',
+        signal,
+        onTextDelta,
+        onUsage,
+        maxBytes: MAX_RESPONSE_BYTES
+      });
+
+      return {
+        requestId,
+        providerId: 'groq',
+        modelId,
+        rawText: streamed.rawText,
+        finishReason: streamed.finishReason,
+        usage: streamed.usage,
         latencyMs: Date.now() - startedAt,
         generatedAt: new Date().toISOString()
       };
