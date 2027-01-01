@@ -19,7 +19,8 @@
 | **M5.5.1** | Summary dependency integrity hotfix: `provenance.dependsOnSummaryIds`, transitive invalidation, fail-closed cycle/malformed checks, Phase 2 `409 SUMMARY_SNAPSHOT_STALE` snapshot guard | `f01d86c`, `31cb71e`, `de6880c` |
 | **M6** | Streaming narrative output: native SSE/NDJSON streaming across all 9 providers, `executeStructuredStream()`, incremental JSON narration extractor, SSE session endpoints, reading-first provisional streaming UI | `d456f0b`..`7ae89dc` |
 | **M6.0.1** | Cancellation-vs-commit race hotfix: recheck `signal.aborted` inside Phase 2 `withSessionLock()` for opening and turn pipelines | `c6437ec` |
-| **M7** | Portable secret-free export/re-import (`exports/service.js`), local backup/restore (`exports/backup-service.js`), isolated Response Previewer (`previewTurn()`), `#history` UI | *(current branch)* |
+| **M7** | Portable secret-free export/re-import (`exports/service.js`), local backup/restore (`exports/backup-service.js`), isolated Response Previewer (`previewTurn()`), `#history` UI | `de2bf44`..`e6d90b6` |
+| **M7.0.1 / M6.0.2** | Final synchronous pre-append cancellation check (`M6.0.2`), ordered multi-resource locking for project exports/imports/restores, in-lock conflict re-check, non-recursive reconciliation & rollback on invalid session (`M7.0.1`) | `3e4dbb0`, *(current)* |
 
 ## M5.5 Architectural Changes
 1. **Deterministic State Reconstruction (`sessions/schema.js`):** Added `reconstructStateFromHistory()` replaying immutable `session.json` baseline + ordered active `turn` and `state_correction` records; added `historyRevision` and `activeLastTurnId` to state and metadata.

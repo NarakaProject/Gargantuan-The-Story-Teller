@@ -2,9 +2,8 @@
 
 A local-first, narrative-agnostic AI interactive storytelling platform built on **Node.js** with **zero runtime dependencies**.
 
-> **Current Status:** **M1–M6.0.1** (Foundation, Narrative Packs, Character Integration, Encrypted Vault & 9 Providers, Story Sessions, Regeneration Rollback, Summary Dependency Integrity, Native Streaming & Phase 2 Cancel Race Hotfix) and **M7** (Portable Secret-Free Export/Re-Import, Local Backup/Restore & Isolated Response Previewer) are implemented and verified (**154/154** automated tests + live Chrome verification).  
-> **Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller  
-> Export/Backup/Response Previewer (**M7**) and advanced post-M5 features remain planned / unimplemented.
+> **Current Status:** **M1–M7** (including **M6.0.1**, **M6.0.2** final pre-append cancellation fix, and **M7.0.1** ordered multi-resource locking, conflict re-check, reconciliation enforcement & rollback) are implemented and verified (**159/159** automated tests + live Chrome verification).  
+> **Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller
 
 ## Requirements & Startup
 
@@ -74,9 +73,11 @@ On first run only, one small generic sample pack (**The Lantern Quay**) is seede
 - [M6_IMPLEMENTATION_PLAN.md](./docs/M6_IMPLEMENTATION_PLAN.md) — M6 streaming architecture plan
 - [M6_REPORT.md](./docs/M6_REPORT.md) — M6 streaming narrative output, provider matrix & verification report
 - [M6_0_1_REPORT.md](./docs/M6_0_1_REPORT.md) — M6.0.1 Phase 2 cancellation-vs-commit race hotfix
+- [M6_0_2_REPORT.md](./docs/M6_0_2_REPORT.md) — M6.0.2 final synchronous pre-append cancellation boundary fix
 - [M7_ARCHITECTURE_AUDIT.md](./docs/M7_ARCHITECTURE_AUDIT.md) — M7 storage & security audit
 - [M7_IMPLEMENTATION_PLAN.md](./docs/M7_IMPLEMENTATION_PLAN.md) — M7 export/backup/previewer plan
 - [M7_REPORT.md](./docs/M7_REPORT.md) — M7 export/re-import, backup/restore & Response Previewer report
+- [M7_0_1_REPORT.md](./docs/M7_0_1_REPORT.md) — M7.0.1 ordered locking, conflict re-check & rollback hotfix
 
 ### M5 Planning & Read-Only Audit
 - [M5_ARCHITECTURE_AUDIT.md](./docs/M5_ARCHITECTURE_AUDIT.md) — End-to-end architecture audit & bottlenecks

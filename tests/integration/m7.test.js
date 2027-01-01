@@ -5,7 +5,40 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createOllamaAdapter } from '../../providers/adapters/ollama.js';
+import { EXPORT_FORMAT, EXPORT_SCHEMA_VERSION } from '../../exports/service.js';
 import { createAppServer } from '../../server/index.js';
+import { canonicalSha256 } from '../../utils/canonical-json.js';
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeSignedEntry(relPath, contentBuf, encoding = 'utf8') {
+  return {
+    path: relPath,
+    kind: relPath.startsWith('sessions/')
+      ? 'session_file'
+      : relPath.includes('.docs/')
+        ? 'document_sidecar'
+        : relPath.startsWith('characters/')
+          ? 'character_data'
+          : 'narrative_pack',
+    encoding,
+    sha256: crypto.createHash('sha256').update(contentBuf).digest('hex'),
+    sizeBytes: contentBuf.byteLength,
+    content: encoding === 'base64' ? contentBuf.toString('base64') : contentBuf.toString('utf8')
+  };
+}
+
+function signBundle(body) {
+  return { ...body, packageSha256: canonicalSha256(body) };
+}
 
 function makeOllamaResp(content) {
   return new Response(Buffer.from(JSON.stringify({
@@ -265,5 +298,248 @@ describe('M7 Integration — Secret-Free Export/Import, Backup/Restore & Isolate
     assert.equal(after.summaries.length, before.summaries.length);
     assert.equal(JSON.stringify(after.state), beforeStateJson);
     assert.equal(after.state.storyFlags.preview_flag, undefined);
+  });
+
+  it('M7.0.1: blocks import on held session lock and held pack lock, re-checks conflicts inside lock, and creates consistent project snapshots under lock', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m701-lock-'));
+    dirs.push(dir);
+    active = await boot(dir, async () => JSON.stringify({ narration: 'Locked turn.' }));
+    const { sessionId } = await seedRichProject(active.app, active.req);
+
+    const bundle = (await active.req('POST', '/api/exports/create', { scope: 'project' })).data.bundle;
+
+    // 1. Import waits deterministically while session lock is held
+    const holdSess = deferred();
+    const sessAcquired = deferred();
+    let importFinished = false;
+    const lockTask1 = active.app.sessionsStore.withSessionLock(sessionId, async () => {
+      sessAcquired.resolve();
+      await holdSess.promise;
+    });
+    await sessAcquired.promise;
+    const impPromise1 = active.app.exportService.applyImport(bundle, { confirm: true, replaceExisting: true }).then((r) => {
+      importFinished = true;
+      return r;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(importFinished, false, 'Import must wait while session lock is held');
+    holdSess.resolve();
+    await lockTask1;
+    const impRes1 = await impPromise1;
+    assert.equal(impRes1.replacedCount, bundle.entries.length);
+
+    // 2. Import waits deterministically while pack lock is held AND re-checks newly created conflict inside lock
+    const newPackPath = path.join(dir, 'narratives', 'race-pack.json');
+    const raceBundle = signBundle({
+      format: EXPORT_FORMAT,
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      createdAt: '2027-01-01T00:00:00.000Z',
+      scope: 'pack',
+      entries: [makeSignedEntry('narratives/race-pack.json', Buffer.from(JSON.stringify({ id: 'race-pack', title: 'Imported' }), 'utf8'))],
+      preferences: null,
+      manifest: { packIds: ['race-pack'], characterPackIds: [], sessionIds: [], entryCount: 1, totalBytes: 0 }
+    });
+    const holdPack = deferred();
+    const packAcquired = deferred();
+    let packImportFinished = false;
+    const lockTask2 = active.app.narrativeStore.lockCoordinator.withPackLock('race-pack', async () => {
+      packAcquired.resolve();
+      await holdPack.promise;
+      // File did NOT exist during pre-lock validateAndPreview, appears while lock is held!
+      await fs.writeFile(newPackPath, JSON.stringify({ id: 'race-pack', title: 'Concurrent Winner' }), 'utf8');
+    });
+    await packAcquired.promise;
+    const impPromise2 = active.app.exportService
+      .applyImport(raceBundle, { confirm: true, replaceExisting: false })
+      .then(
+        (v) => ({ ok: true, v }),
+        (e) => {
+          packImportFinished = true;
+          return { ok: false, e };
+        }
+      );
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(packImportFinished, false, 'Import must wait while pack lock is held');
+    holdPack.resolve();
+    await lockTask2;
+    const impRes2 = await impPromise2;
+    assert.equal(impRes2.ok, false);
+    assert.equal(impRes2.e.code, 'IMPORT_CONFLICT');
+    assert.equal(JSON.parse(await fs.readFile(newPackPath, 'utf8')).title, 'Concurrent Winner');
+
+    // 3. Project export snapshot waits for held session lock so it captures post-mutation consistent state
+    const holdExp = deferred();
+    const expLockAcquired = deferred();
+    let exportFinished = false;
+    const lockTask3 = active.app.sessionsStore.withSessionLock(sessionId, async () => {
+      expLockAcquired.resolve();
+      await holdExp.promise;
+    });
+    await expLockAcquired.promise;
+    const expPromise = active.app.exportService.createExport({ scope: 'project' }).then((b) => {
+      exportFinished = true;
+      return b;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(exportFinished, false, 'Project export must wait for held session lock');
+    holdExp.resolve();
+    await lockTask3;
+    const snap = await expPromise;
+    assert.ok(snap.manifest.sessionIds.includes(sessionId));
+  });
+
+  it('M7.0.1: serializes concurrent gameplay submitTurn and summarization with import without tearing session history', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m701-conc-'));
+    dirs.push(dir);
+    let seqCall = 0;
+    const turnInFlight = deferred();
+    const allowTurnFinish = deferred();
+    let gateNextTurn = false;
+
+    active = await boot(dir, async (messages) => {
+      const isSum = (messages[0]?.content || '').includes('continuity archivist');
+      seqCall += 1;
+      if (!isSum && gateNextTurn) {
+        gateNextTurn = false;
+        turnInFlight.resolve();
+        await allowTurnFinish.promise;
+      }
+      return JSON.stringify(isSum ? { rollingSummary: `Summary ${seqCall}` } : { narration: `Concurrent turn ${seqCall}` });
+    });
+    const { sessionId } = await seedRichProject(active.app, active.req);
+    const baselineBundle = (await active.req('POST', '/api/exports/create', { scope: 'session', targetId: sessionId })).data.bundle;
+
+    gateNextTurn = true;
+    const turnPromise = active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Wait on pier.' });
+    await turnInFlight.promise;
+    const importDuringTurn = active.app.exportService.applyImport(baselineBundle, { confirm: true, replaceExisting: true });
+    const summarizeDuringTurn = active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 });
+    allowTurnFinish.resolve();
+
+    const [turnRes, impRes, sumRes] = await Promise.all([turnPromise, importDuringTurn, summarizeDuringTurn]);
+    assert.ok([200, 201].includes(turnRes.status));
+    assert.equal(impRes.sessions.length, 1);
+    assert.equal(impRes.sessions[0].valid, true);
+    assert.ok([200, 409].includes(sumRes.status));
+
+    const rec = await active.app.sessionsStore.loadAndReconcile(sessionId);
+    assert.equal(rec.valid, true);
+    assert.equal(rec.found, true);
+  });
+
+  it('M7.0.1: rolls back overwritten files, removes newly created files & empty dirs on mid-import failure, invalid session reconciliation, and corrupt backup restore', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m701-rb-'));
+    dirs.push(dir);
+    active = await boot(dir, async (messages) => {
+      const isSum = (messages[0]?.content || '').includes('continuity archivist');
+      return JSON.stringify(isSum ? { rollingSummary: 'RB summary.' } : { narration: 'RB turn.' });
+    });
+    const { sessionId } = await seedRichProject(active.app, active.req);
+
+    const existingPackPath = path.join(dir, 'narratives', 'the-lantern-quay.json');
+    const origPackBytes = await fs.readFile(existingPackPath);
+    const origStateBytes = await fs.readFile(path.join(dir, 'sessions', sessionId, 'state.json'));
+
+    // A. Invalid imported session (missing metadata.json & state.json) triggers 422 + full rollback
+    const badSessId = 'sess-broken-import';
+    const badSessDir = path.join(dir, 'sessions', badSessId);
+    const invalidSessionBundle = signBundle({
+      format: EXPORT_FORMAT,
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      createdAt: '2027-01-01T00:00:00.000Z',
+      scope: 'project',
+      entries: [
+        makeSignedEntry('narratives/the-lantern-quay.json', Buffer.from(JSON.stringify({ id: 'the-lantern-quay', title: 'SHOULD ROLLBACK' }), 'utf8')),
+        makeSignedEntry(`sessions/${badSessId}/session.json`, Buffer.from(JSON.stringify({ sessionId: badSessId }), 'utf8'))
+      ],
+      preferences: null,
+      manifest: { packIds: ['the-lantern-quay'], characterPackIds: [], sessionIds: [badSessId], entryCount: 2, totalBytes: 0 }
+    });
+
+    await assert.rejects(
+      () => active.app.exportService.applyImport(invalidSessionBundle, { confirm: true, replaceExisting: true }),
+      (err) => err.code === 'IMPORTED_SESSION_INVALID' && err.statusCode === 422
+    );
+    // Existing pack restored byte-for-byte; newly created session file & empty directory removed!
+    assert.deepEqual(await fs.readFile(existingPackPath), origPackBytes);
+    await assert.rejects(() => fs.stat(badSessDir), (e) => e.code === 'ENOENT');
+
+    // B. Reconciliation throwing mid-check triggers full rollback too
+    const origReconcile = active.app.sessionsStore.loadAndReconcile.bind(active.app.sessionsStore);
+    active.app.sessionsStore.loadAndReconcile = async () => {
+      throw new Error('simulated reconcile failure');
+    };
+    const validBundle = (await active.req('POST', '/api/exports/create', { scope: 'project' })).data.bundle;
+    const tamperedPackBundle = signBundle({
+      ...validBundle,
+      packageSha256: undefined,
+      entries: validBundle.entries.map((e) =>
+        e.path === 'narratives/the-lantern-quay.json'
+          ? makeSignedEntry(e.path, Buffer.from(JSON.stringify({ id: 'the-lantern-quay', title: 'MUTATED' }), 'utf8'))
+          : e
+      )
+    });
+    delete tamperedPackBundle.packageSha256;
+    const reSignedMutated = signBundle(tamperedPackBundle);
+
+    await assert.rejects(
+      () => active.app.exportService.applyImport(reSignedMutated, { confirm: true, replaceExisting: true }),
+      /simulated reconcile failure/
+    );
+    assert.deepEqual(await fs.readFile(existingPackPath), origPackBytes);
+    assert.deepEqual(await fs.readFile(path.join(dir, 'sessions', sessionId, 'state.json')), origStateBytes);
+    active.app.sessionsStore.loadAndReconcile = origReconcile;
+
+    // C. Failure mid-write (after file #1 overwritten AND file #2 + new dir created) rolls back everything!
+    const createdFile = path.join(dir, 'narratives', 'temp-brand-new.json');
+    const createdDocsDir = path.join(dir, 'narratives', 'temp-brand-new.docs');
+    const midWriteBundle = signBundle({
+      format: EXPORT_FORMAT,
+      schemaVersion: EXPORT_SCHEMA_VERSION,
+      createdAt: '2027-01-01T00:00:00.000Z',
+      scope: 'project',
+      entries: [
+        makeSignedEntry('narratives/the-lantern-quay.json', Buffer.from(JSON.stringify({ id: 'the-lantern-quay', title: 'OVERWRITE ME' }), 'utf8')),
+        makeSignedEntry('narratives/temp-brand-new.json', Buffer.from(JSON.stringify({ id: 'temp-brand-new' }), 'utf8')),
+        makeSignedEntry('narratives/temp-brand-new.docs/note.txt', Buffer.from('created doc', 'utf8'), 'base64'),
+        makeSignedEntry('narratives/fail-here.docs/blocked.txt', Buffer.from('boom', 'utf8'), 'base64')
+      ],
+      preferences: null,
+      manifest: {}
+    });
+    const origEnsureDirTracked = active.app.exportService._ensureDirTracked.bind(active.app.exportService);
+    active.app.exportService._ensureDirTracked = async (dirPath, rootPath, createdDirs, createdSet) => {
+      if (dirPath.endsWith('fail-here.docs')) {
+        throw Object.assign(new Error('simulated mid-write disk error'), { code: 'EIO' });
+      }
+      return origEnsureDirTracked(dirPath, rootPath, createdDirs, createdSet);
+    };
+    try {
+      await assert.rejects(
+        () => active.app.exportService.applyImport(midWriteBundle, { confirm: true, replaceExisting: true }),
+        (err) => err && err.code === 'EIO'
+      );
+      assert.deepEqual(await fs.readFile(existingPackPath), origPackBytes);
+      await assert.rejects(() => fs.stat(createdFile), (e) => e.code === 'ENOENT');
+      await assert.rejects(() => fs.stat(createdDocsDir), (e) => e.code === 'ENOENT');
+    } finally {
+      active.app.exportService._ensureDirTracked = origEnsureDirTracked;
+    }
+
+    // D. BackupService.restoreBackup inherits locking + rollback on invalid session inside backup
+    const goodBkp = (await active.req('POST', '/api/backups', { label: 'To tamper' })).data.backup;
+    const bkpPath = path.join(dir, 'backups', `${goodBkp.backupId}.json`);
+    const bkpObj = JSON.parse(await fs.readFile(bkpPath, 'utf8'));
+    bkpObj.bundle = invalidSessionBundle;
+    await fs.writeFile(bkpPath, JSON.stringify(bkpObj), 'utf8');
+
+    const restRes = await active.req('POST', `/api/backups/${goodBkp.backupId}/restore`, { confirm: true, replaceExisting: true });
+    assert.equal(restRes.status, 422);
+    assert.equal(restRes.data.error.code, 'IMPORTED_SESSION_INVALID');
+    assert.deepEqual(await fs.readFile(existingPackPath), origPackBytes);
+    await assert.rejects(() => fs.stat(badSessDir), (e) => e.code === 'ENOENT');
   });
 });

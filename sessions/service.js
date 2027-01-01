@@ -489,6 +489,10 @@ export class SessionsService {
         source: 'turn_delta'
       });
       const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      // Final synchronous cancellation check immediately before durable append (zero intervening await).
+      if (signal?.aborted) {
+        throw makeError(499, 'REQUEST_CANCELLED', 'Opening generation was cancelled before durable commit.');
+      }
       const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
         schemaVersion: TURN_SCHEMA_VERSION,
         recordType: 'turn',
@@ -706,6 +710,10 @@ export class SessionsService {
       });
 
       const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      // Final synchronous cancellation check immediately before durable append (zero intervening await).
+      if (signal?.aborted) {
+        throw makeError(499, 'REQUEST_CANCELLED', 'Turn generation was cancelled before durable commit.');
+      }
       const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
         schemaVersion: TURN_SCHEMA_VERSION,
         recordType: 'turn',

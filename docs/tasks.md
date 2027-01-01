@@ -67,3 +67,13 @@
 - [x] M7.3: `#history` UI view (`ui/js/views/history.js`), EN/ID keys, overview roadmap updated
 - [x] M7.4 Automated tests: `107` unit + `3` UI + `44` integration = `154/154 PASS`
 - [x] Live Chrome verification (`5/5 PASS`), `docs/M7_REPORT.md`, commits, and clean public push
+
+## M6.0.2 — Final Pre-Append Cancellation Boundary Fix
+- [x] Final synchronous `if (signal?.aborted)` immediately before `appendTurn()` in both opening and turn pipelines (`3e4dbb0`)
+- [x] Deterministic `loadAndReconcile()` abort regression test (`155/155 PASS`) & `docs/M6_0_2_REPORT.md`
+
+## M7.0.1 — Ordered Multi-Resource Locking & Transactional Rollback Hotfix
+- [x] `_sortUniqueIds()`, `_extractAffectedResources()`, `_withOrderedLocks()`, `_ensureDirTracked()` (`realpath` root safe) in `exports/service.js`
+- [x] Hold all affected pack/session locks together in `createExport({ scope: 'project' })` and `applyImport()` (inherited by `BackupService`)
+- [x] Re-check live conflicts inside held locks, reconcile via direct `loadAndReconcile(sid)` (no recursive FIFO lock), fail with `422 IMPORTED_SESSION_INVALID` & roll back bytes/files/empty dirs on any error
+- [x] Deterministic barrier-based regression tests (`159/159 PASS`), live Chrome verification (`6/6 PASS`), `README.md` contradiction removed, `docs/M7_0_1_REPORT.md` added

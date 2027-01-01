@@ -382,4 +382,100 @@ describe('M6.2–M6.3 Integration — SSE Streaming Sessions, All Modes, Cancel,
     assert.equal(finalCheck.recovered, false);
     await providerDone;
   });
+
+  it('M6.0.2: aborts deterministically when signal aborts DURING loadAndReconcile() (opening & turn)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m602-rec-'));
+    dirs.push(dir);
+    let nextFlag = 'ghost_open_reconcile';
+    active = await bootServer(dir, async (_m, signal) =>
+      makeNdjsonStream(splitJsonChunks({ narration: 'Cancelled during reconcile.', stateDelta: { setFlags: { [nextFlag]: true } } }, 32), { signal })
+    );
+    const sessionId = await createSession(active.req);
+    const store = active.app.sessionsStore;
+    const origLoad = store.loadAndReconcile.bind(store);
+
+    // 1. Opening: abort strictly inside Phase 2 loadAndReconcile (AFTER initial Phase 2 check, BEFORE appendTurn)
+    let reconcileCalls = 0;
+    const acOpen = new AbortController();
+    store.loadAndReconcile = async (sid) => {
+      reconcileCalls += 1;
+      const res = await origLoad(sid);
+      // Call #1 is Phase 1; Call #2 is Phase 2
+      if (reconcileCalls === 2) {
+        acOpen.abort();
+      }
+      return res;
+    };
+    await assert.rejects(
+      () => active.app.sessionsService.generateOpeningStream(sessionId, {}, { signal: acOpen.signal }),
+      { code: 'REQUEST_CANCELLED' }
+    );
+    store.loadAndReconcile = origLoad;
+
+    const afterOpen = await store.loadAndReconcile(sessionId);
+    assert.equal(afterOpen.activeTurns.length, 0);
+    assert.equal(afterOpen.metadata.openingGenerated, false);
+    assert.equal(afterOpen.state.storyFlags.ghost_open_reconcile, undefined);
+    assert.equal(afterOpen.metadata.historyRevision, 0);
+
+    // 2. Normal opening commits cleanly
+    nextFlag = 'committed_opening';
+    await active.app.sessionsService.generateOpeningStream(sessionId, {});
+    const afterRealOpen = await store.loadAndReconcile(sessionId);
+    assert.equal(afterRealOpen.activeTurns.length, 1);
+    assert.equal(afterRealOpen.state.storyFlags.committed_opening, true);
+
+    // 3. Normal turn: abort strictly inside Phase 2 loadAndReconcile (AFTER initial Phase 2 check, BEFORE appendTurn)
+    nextFlag = 'ghost_turn_reconcile';
+    reconcileCalls = 0;
+    const acTurn = new AbortController();
+    store.loadAndReconcile = async (sid) => {
+      reconcileCalls += 1;
+      const res = await origLoad(sid);
+      if (reconcileCalls === 2) {
+        acTurn.abort();
+      }
+      return res;
+    };
+    await assert.rejects(
+      () => active.app.sessionsService.submitTurnStream(sessionId, { mode: 'do', input: 'Cancel in reconcile.' }, { signal: acTurn.signal }),
+      { code: 'REQUEST_CANCELLED' }
+    );
+    store.loadAndReconcile = origLoad;
+
+    const afterTurn = await store.loadAndReconcile(sessionId);
+    assert.equal(afterTurn.activeTurns.length, 1);
+    assert.equal(afterTurn.state.storyFlags.ghost_turn_reconcile, undefined);
+    assert.equal(afterTurn.state.storyFlags.committed_opening, true);
+    assert.equal(afterTurn.metadata.historyRevision, 1);
+    assert.equal(afterTurn.recovered, false);
+
+    // 4. Final pre-append boundary: abort synchronously right after validation before appendTurn runs
+    nextFlag = 'ghost_pre_append';
+    const acPreAppend = new AbortController();
+    const origValidate = active.app.sessionsService.sessionsStore.appendTurn.bind(store);
+    let appendCalled = false;
+    store.appendTurn = async (...args) => {
+      appendCalled = true;
+      return origValidate(...args);
+    };
+    // Trigger abort right before returning from Phase 2 loadAndReconcile (same window as validation -> append)
+    reconcileCalls = 0;
+    store.loadAndReconcile = async (sid) => {
+      reconcileCalls += 1;
+      const res = await origLoad(sid);
+      if (reconcileCalls === 2) {
+        queueMicrotask(() => acPreAppend.abort()); // Wait: still deterministic before append!
+        acPreAppend.abort();
+      }
+      return res;
+    };
+    await assert.rejects(
+      () => active.app.sessionsService.submitTurnStream(sessionId, { mode: 'say', input: 'Stop before append.' }, { signal: acPreAppend.signal }),
+      { code: 'REQUEST_CANCELLED' }
+    );
+    assert.equal(appendCalled, false);
+    store.loadAndReconcile = origLoad;
+    store.appendTurn = origValidate;
+  });
 });

@@ -212,6 +212,98 @@ export class ExportService {
   }
 
   /**
+   * Deduplicate IDs case-insensitively (matching pack-lock.js key semantics) and sort deterministically
+   * so nested lock acquisition is always deadlock-free across multi-resource exports and imports.
+   */
+  _sortUniqueIds(ids) {
+    const byKey = new Map();
+    for (const raw of ids) {
+      if (typeof raw !== 'string' || raw.length === 0) continue;
+      const key = raw.toLowerCase();
+      if (!byKey.has(key)) byKey.set(key, raw);
+    }
+    return [...byKey.entries()]
+      .sort(([ka, va], [kb, vb]) => ka.localeCompare(kb) || va.localeCompare(vb))
+      .map(([, v]) => v);
+  }
+
+  _extractAffectedResources(entries) {
+    const packIds = new Set();
+    const sessionIds = new Set();
+    for (const entry of entries) {
+      const rel = entry.path;
+      if (rel.startsWith('narratives/')) {
+        const seg = rel.split('/')[1] || '';
+        const pid = seg.endsWith('.docs') ? seg.slice(0, -5) : seg.replace(/\.json$/, '');
+        if (pid) packIds.add(pid);
+      } else if (rel.startsWith('characters/')) {
+        const seg = rel.split('/')[1] || '';
+        const pid = seg.replace(/\.(?:integrations|drafts)\.json$|\.json$/, '');
+        if (pid) packIds.add(pid);
+      } else if (rel.startsWith('sessions/')) {
+        const sid = rel.split('/')[1] || '';
+        if (sid) sessionIds.add(sid);
+      }
+    }
+    return {
+      packIds: this._sortUniqueIds(packIds),
+      sessionIds: this._sortUniqueIds(sessionIds)
+    };
+  }
+
+  /**
+   * Acquire all affected pack locks (sorted ascending) then all affected session locks
+   * (sorted ascending), keeping them held simultaneously for the duration of `fn`.
+   * Reuses the existing non-reentrant FIFO coordinators — callers MUST NOT invoke
+   * `withPackLock`/`withSessionLock` for an already-locked ID inside `fn`.
+   */
+  async _withOrderedLocks(packIds, sessionIds, fn) {
+    const orderedPacks = this._sortUniqueIds(packIds);
+    const orderedSessions = this._sortUniqueIds(sessionIds);
+    const packLockFn = (id, next) => this.narrativeStore.lockCoordinator.withPackLock(id, next);
+    const sessLockFn = (id, next) =>
+      this.sessionsStore.lockCoordinator?.withPackLock
+        ? this.sessionsStore.lockCoordinator.withPackLock(id, next)
+        : this.sessionsStore.withSessionLock(id, next);
+
+    const steps = [
+      ...orderedPacks.map((id) => (next) => packLockFn(id, next)),
+      ...orderedSessions.map((id) => (next) => sessLockFn(id, next))
+    ];
+
+    const run = (index) => {
+      if (index >= steps.length) return fn();
+      return steps[index](() => run(index + 1));
+    };
+    return run(0);
+  }
+
+  async _ensureDirTracked(dirPath, rootPath, createdDirs, createdSet) {
+    const normalizedRoot = await fs.realpath(rootPath).catch(() => path.resolve(rootPath));
+    const toCreate = [];
+    let current = path.resolve(dirPath);
+    while (current !== normalizedRoot && current.startsWith(normalizedRoot + path.sep)) {
+      if (createdSet.has(current)) break;
+      try {
+        await fs.lstat(current);
+        break;
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+        toCreate.push(current);
+        current = path.dirname(current);
+      }
+    }
+    await ensureDir(dirPath, 0o700);
+    // Record deepest-last so reverse iteration removes child directories before parents.
+    for (const dir of toCreate.reverse()) {
+      if (!createdSet.has(dir)) {
+        createdSet.add(dir);
+        createdDirs.push(dir);
+      }
+    }
+  }
+
+  /**
    * Create a portable, secret-free export bundle (`project`, `pack`, or `session`).
    */
   async createExport({ scope = 'project', targetId = null, includePreferences = false } = {}) {
@@ -243,38 +335,37 @@ export class ExportService {
         throw makeError(404, 'SESSION_NOT_FOUND', `Session "${safeSessId}" was not found.`);
       }
     } else {
-      // Full secret-free narrative project snapshot
+      // Full secret-free narrative project snapshot — hold ALL affected pack and session locks
+      // together in deterministic sorted order so the snapshot is internally consistent.
       await ensureDir(this.layout.narratives, 0o700);
-      const narFiles = (await fs.readdir(this.layout.narratives, { withFileTypes: true }).catch(() => []))
-        .filter((d) => d.isFile() && d.name.endsWith('.json'))
-        .map((d) => d.name.slice(0, -5))
-        .sort();
-      for (const pid of narFiles) {
-        await this.narrativeStore.lockCoordinator.withPackLock(pid, async () => {
-          await this._collectPackEntries(pid, entries, packIds, characterPackIds);
-        });
-      }
+      await ensureDir(this.layout.characters, 0o700);
+      await ensureDir(this.layout.sessions, 0o700);
 
-      // Include any character files whose pack might have been deleted
-      const charFiles = (await fs.readdir(this.layout.characters, { withFileTypes: true }).catch(() => []))
+      const narEntries = await fs.readdir(this.layout.narratives, { withFileTypes: true }).catch(() => []);
+      const narPackIds = narEntries
+        .filter((d) => d.isFile() && d.name.endsWith('.json'))
+        .map((d) => d.name.slice(0, -5));
+      const narDocPackIds = narEntries
+        .filter((d) => d.isDirectory() && d.name.endsWith('.docs'))
+        .map((d) => d.name.slice(0, -5));
+      const charPackIds = (await fs.readdir(this.layout.characters, { withFileTypes: true }).catch(() => []))
         .filter((d) => d.isFile() && d.name.endsWith('.json'))
         .map((d) => d.name.replace(/\.(?:integrations|drafts)\.json$|\.json$/, ''));
-      for (const pid of new Set(charFiles)) {
-        if (!characterPackIds.has(pid)) {
+      const sessDirIds = (await fs.readdir(this.layout.sessions, { withFileTypes: true }).catch(() => []))
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+
+      const allPackIds = this._sortUniqueIds([...narPackIds, ...narDocPackIds, ...charPackIds]);
+      const allSessionIds = this._sortUniqueIds(sessDirIds);
+
+      await this._withOrderedLocks(allPackIds, allSessionIds, async () => {
+        for (const pid of allPackIds) {
           await this._collectPackEntries(pid, entries, packIds, characterPackIds);
         }
-      }
-
-      await ensureDir(this.layout.sessions, 0o700);
-      const sessDirs = (await fs.readdir(this.layout.sessions, { withFileTypes: true }).catch(() => []))
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
-        .sort();
-      for (const sid of sessDirs) {
-        await this.sessionsStore.withSessionLock(sid, async () => {
+        for (const sid of allSessionIds) {
           await this._collectSessionEntries(sid, entries, sessionIds);
-        });
-      }
+        }
+      });
     }
 
     let preferences = null;
@@ -472,7 +563,10 @@ export class ExportService {
   }
 
   /**
-   * Commit a validated import bundle atomically with best-effort rollback on failure.
+   * Commit a validated import bundle under deterministic ordered locks covering every
+   * affected Narrative Pack and Session. Re-checks conflicts inside the held locks,
+   * reconciles every imported session without recursive locking, and rolls back all
+   * file and directory mutations if any write or reconciliation fails.
    * Refuses silent overwrite unless `replaceExisting: true`.
    */
   async applyImport(bundle, { confirm = false, replaceExisting = false } = {}) {
@@ -486,56 +580,97 @@ export class ExportService {
         errors: validated.errors
       });
     }
-    if (validated.conflicts.length > 0 && !replaceExisting) {
-      throw makeError(409, 'IMPORT_CONFLICT', 'Import conflicts with existing local data. Confirm replaceExisting to overwrite.', {
-        conflicts: validated.conflicts
-      });
-    }
 
-    // Snapshot previous bytes of any overwritten files for rollback on mid-import failure
-    const rollbackItems = [];
-    const importedSessionIds = new Set();
+    const { packIds, sessionIds } = this._extractAffectedResources(validated._decodedEntries);
 
-    try {
+    return this._withOrderedLocks(packIds, sessionIds, async () => {
+      // Re-check disk existence inside the held locks so concurrent mutations cannot cause
+      // silent overwrites or stale conflict counts.
+      const liveWillCreate = [];
+      const liveConflicts = [];
+      const liveEntries = [];
+
       for (const item of validated._decodedEntries) {
-        let prevBuffer = null;
-        if (item.exists) {
-          prevBuffer = await fs.readFile(item.diskPath).catch(() => null);
+        let exists = false;
+        try {
+          const stat = await fs.lstat(item.diskPath);
+          if (stat.isSymbolicLink() || !stat.isFile()) {
+            throw makeError(400, 'UNSAFE_EXPORT_PATH', `Refusing to overwrite non-regular file "${item.path}".`);
+          }
+          exists = true;
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err;
         }
-        await ensureDir(path.dirname(item.diskPath), 0o700);
-        await writeFileAtomic(item.diskPath, item.buffer, { mode: 0o600 });
-        rollbackItems.push({ diskPath: item.diskPath, prevBuffer });
-
-        if (item.path.startsWith('sessions/')) {
-          const sid = item.path.split('/')[1];
-          if (sid) importedSessionIds.add(sid);
-        }
+        if (exists) liveConflicts.push(item.path);
+        else liveWillCreate.push(item.path);
+        liveEntries.push({ ...item, exists });
       }
-    } catch (writeErr) {
-      // Best-effort rollback so failed import never leaves partial mutations
-      for (const rb of rollbackItems.reverse()) {
-        if (rb.prevBuffer !== null) {
-          await writeFileAtomic(rb.diskPath, rb.prevBuffer, { mode: 0o600 }).catch(() => {});
-        } else {
-          await fs.unlink(rb.diskPath).catch(() => {});
-        }
+
+      if (liveConflicts.length > 0 && !replaceExisting) {
+        throw makeError(409, 'IMPORT_CONFLICT', 'Import conflicts with existing local data. Confirm replaceExisting to overwrite.', {
+          conflicts: liveConflicts
+        });
       }
-      throw writeErr;
-    }
 
-    // Reconcile imported sessions to verify M5.5 / M5.5.1 integrity immediately
-    const reconciledSessions = [];
-    for (const sid of importedSessionIds) {
-      const rec = await this.sessionsStore.withSessionLock(sid, () => this.sessionsStore.loadAndReconcile(sid));
-      reconciledSessions.push({ sessionId: sid, valid: rec.valid, recovered: rec.recovered, warnings: rec.warnings || [] });
-    }
+      const rollbackItems = [];
+      const createdDirs = [];
+      const createdDirSet = new Set();
+      const reconciledSessions = [];
 
-    return {
-      importedCount: validated._decodedEntries.length,
-      createdCount: validated.willCreate.length,
-      replacedCount: validated.conflicts.length,
-      sessions: reconciledSessions,
-      warnings: validated.warnings
-    };
+      try {
+        for (const item of liveEntries) {
+          let prevBuffer = null;
+          if (item.exists) {
+            prevBuffer = await fs.readFile(item.diskPath);
+          }
+          const { root } = this._rootForRelPath(item.path);
+          await this._ensureDirTracked(path.dirname(item.diskPath), root, createdDirs, createdDirSet);
+          await writeFileAtomic(item.diskPath, item.buffer, { mode: 0o600, strictDirSync: true });
+          rollbackItems.push({ diskPath: item.diskPath, prevBuffer });
+        }
+
+        // Reconcile every imported session directly inside its ALREADY-HELD lock.
+        // Calling `withSessionLock(sid)` here would deadlock the non-reentrant FIFO lock.
+        for (const sid of sessionIds) {
+          const rec = await this.sessionsStore.loadAndReconcile(sid);
+          if (!rec || !rec.found || !rec.valid) {
+            throw makeError(
+              422,
+              'IMPORTED_SESSION_INVALID',
+              rec?.error || `Imported session "${sid}" failed integrity validation.`,
+              { sessionId: sid }
+            );
+          }
+          reconciledSessions.push({
+            sessionId: sid,
+            valid: rec.valid,
+            recovered: rec.recovered,
+            warnings: rec.warnings || []
+          });
+        }
+      } catch (err) {
+        // Restore every overwritten file byte-for-byte, unlink newly created files,
+        // and remove newly created empty directories.
+        for (const rb of rollbackItems.reverse()) {
+          if (rb.prevBuffer !== null) {
+            await writeFileAtomic(rb.diskPath, rb.prevBuffer, { mode: 0o600, strictDirSync: true }).catch(() => {});
+          } else {
+            await fs.unlink(rb.diskPath).catch(() => {});
+          }
+        }
+        for (const dir of createdDirs.reverse()) {
+          await fs.rmdir(dir).catch(() => {});
+        }
+        throw err;
+      }
+
+      return {
+        importedCount: liveEntries.length,
+        createdCount: liveWillCreate.length,
+        replacedCount: liveConflicts.length,
+        sessions: reconciledSessions,
+        warnings: validated.warnings
+      };
+    });
   }
 }
