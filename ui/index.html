@@ -1,71 +1,210 @@
 <!doctype html>
-<html lang="en" data-theme="system">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
     <title>Gargantuan — The Story Teller</title>
-    <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
-    <link rel="stylesheet" href="/styles/tokens.css" />
-    <link rel="stylesheet" href="/styles/typography.css" />
-    <link rel="stylesheet" href="/styles/layout.css" />
-    <link rel="stylesheet" href="/styles/components.css" />
+    <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <a class="skip-link" href="#main-content" id="skip-link">Skip to content</a>
-
-    <div class="app-shell">
-      <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-        <div class="brand-block">
-          <a href="#overview" class="brand-link" id="brand-link">
-            <span class="brand-mark" aria-hidden="true">G</span>
-            <span class="brand-text">
-              <strong class="brand-name">Gargantuan</strong>
-              <span class="brand-subtitle" id="brand-subtitle">The Story Teller</span>
-            </span>
-          </a>
-          <button
-            type="button"
-            class="icon-button mobile-nav-toggle"
-            id="mobile-nav-toggle"
-            aria-expanded="false"
-            aria-controls="nav-panel"
-            aria-label="Toggle navigation"
-          >
-            <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#menu"></use></svg>
-          </button>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <div class="brand-mark">G</div>
+          <div>
+            <div class="brand-name">Gargantuan</div>
+            <div class="brand-sub" data-i18n="subtitle">The Story Teller</div>
+          </div>
+          <button type="button" class="icon-btn mobile-only" id="close-sidebar-btn" aria-label="Close menu">✕</button>
         </div>
 
-        <nav id="nav-panel" class="nav-panel" aria-label="Application areas">
-          <ul class="nav-list" id="nav-list"></ul>
+        <div class="sidebar-action">
+          <button type="button" class="btn btn-primary full" id="new-world-btn" data-i18n="newWorld">+ New World</button>
+        </div>
 
-          <div class="sidebar-footer">
-            <div class="lang-quick-switch" role="group" id="lang-quick-switch" aria-label="Interface language">
-              <button type="button" class="lang-chip" data-lang="en">EN</button>
-              <button type="button" class="lang-chip" data-lang="id">ID</button>
-            </div>
-            <div class="milestone-badge" id="milestone-badge">Saved locally</div>
+        <div class="worlds-list" id="worlds-list"></div>
+
+        <div class="sidebar-footer">
+          <button type="button" class="footer-btn" id="open-ai-btn">
+            <span class="dot" id="ai-status-dot"></span>
+            <span data-i18n="aiSettings">AI Settings</span>
+          </button>
+          <div class="footer-row">
+            <button type="button" class="chip-btn" id="theme-toggle-btn">Dark</button>
+            <button type="button" class="chip-btn" id="lang-toggle-btn">ID</button>
           </div>
-        </nav>
+        </div>
       </aside>
 
-      <div class="content-column">
+      <div class="backdrop" id="sidebar-backdrop"></div>
+
+      <main class="main">
         <header class="topbar">
-          <div class="topbar-title-group">
-            <p class="eyebrow" id="page-eyebrow"></p>
-            <h1 class="page-title" id="page-title"></h1>
+          <div class="topbar-left">
+            <button type="button" class="icon-btn mobile-only" id="open-sidebar-btn" aria-label="Open menu">☰</button>
+            <div class="title-group">
+              <div class="topbar-eyebrow" id="topbar-world"></div>
+              <h1 class="topbar-title" id="topbar-title">Gargantuan</h1>
+            </div>
           </div>
-          <div class="topbar-status" id="topbar-status"></div>
+          <div class="topbar-actions" id="topbar-actions">
+            <button type="button" class="btn btn-ghost hidden" id="open-summary-btn" data-i18n="summaryBtn">Summary</button>
+            <button type="button" class="btn btn-ghost hidden" id="undo-turn-btn" data-i18n="undoBtn">Undo</button>
+            <button type="button" class="btn btn-ghost hidden" id="regen-btn" data-i18n="regenBtn">Regenerate</button>
+          </div>
         </header>
 
-        <main id="main-content" class="main-content" tabindex="-1">
-          <div id="view-root" class="view-root"></div>
-        </main>
-      </div>
+        <section class="chat-area" id="chat-area"></section>
+
+        <form class="composer hidden" id="composer">
+          <div class="composer-inner">
+            <textarea
+              id="composer-input"
+              rows="2"
+              placeholder="Write what you say, do, or what happens next..."
+            ></textarea>
+            <div class="composer-buttons">
+              <button type="button" class="btn btn-ghost hidden" id="stop-btn" data-i18n="stop">Stop</button>
+              <button type="submit" class="btn btn-primary" id="send-btn" data-i18n="send">Send</button>
+            </div>
+          </div>
+          <div class="composer-hint" data-i18n="composerHint">Enter to send · Shift+Enter for new line</div>
+        </form>
+      </main>
     </div>
 
-    <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+    <!-- World Editor Modal -->
+    <dialog class="modal" id="world-modal">
+      <form class="modal-form" id="world-form">
+        <div class="modal-header">
+          <h2 id="world-modal-title">New World</h2>
+          <button type="button" class="icon-btn" data-close="world-modal">✕</button>
+        </div>
+        <label class="field">
+          <span data-i18n="worldTitle">World Title</span>
+          <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
+        </label>
+        <label class="field">
+          <span data-i18n="worldLore">World-Building Bible</span>
+          <textarea id="world-lore-input" rows="10" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
+        </label>
+        <label class="field">
+          <span data-i18n="worldStyle">Narrator Style / Rules (optional)</span>
+          <textarea id="world-style-input" rows="3" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger hidden" id="delete-world-btn" data-i18n="delete">Delete</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-close="world-modal" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </dialog>
 
-    <script type="module" src="/js/app.js"></script>
+    <!-- New Story Modal -->
+    <dialog class="modal" id="story-modal">
+      <form class="modal-form" id="story-form">
+        <div class="modal-header">
+          <h2 data-i18n="newStoryTitle">New Story</h2>
+          <button type="button" class="icon-btn" data-close="story-modal">✕</button>
+        </div>
+        <label class="field">
+          <span data-i18n="charName">Character Name (optional)</span>
+          <input type="text" id="story-char-input" placeholder="Leave blank to jump straight in" />
+        </label>
+        <label class="field">
+          <span data-i18n="premise">Starting Premise (optional)</span>
+          <textarea id="story-premise-input" rows="3" placeholder="Where or how does the story begin?"></textarea>
+        </label>
+        <div class="modal-footer">
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-close="story-modal" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="startStory">Start Story</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Story Summary Modal -->
+    <dialog class="modal" id="summary-modal">
+      <form class="modal-form" id="summary-form">
+        <div class="modal-header">
+          <h2 data-i18n="summaryTitle">Story Summary</h2>
+          <button type="button" class="icon-btn" data-close="summary-modal">✕</button>
+        </div>
+        <p class="modal-note" data-i18n="summaryNote">Automatically updated as your story grows. You can edit it anytime to keep the narrator on track.</p>
+        <textarea id="summary-input" rows="8"></textarea>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger" id="delete-story-btn" data-i18n="deleteStory">Delete Story</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-close="summary-modal" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- AI Settings Modal -->
+    <dialog class="modal modal-wide" id="ai-modal">
+      <form class="modal-form" id="ai-form">
+        <div class="modal-header">
+          <h2 data-i18n="aiSettings">AI Settings</h2>
+          <button type="button" class="icon-btn" data-close="ai-modal">✕</button>
+        </div>
+
+        <div class="provider-tabs" id="provider-tabs" role="tablist"></div>
+
+        <div class="ai-panel">
+          <label class="field">
+            <span data-i18n="model">Model</span>
+            <div class="input-with-btn">
+              <input type="text" id="ai-model-input" placeholder="e.g. llama-3.3-70b-versatile" />
+              <button type="button" class="btn btn-ghost" id="fetch-models-btn" data-i18n="fetchModels">List Models</button>
+            </div>
+            <select id="ai-models-select" class="hidden"></select>
+          </label>
+
+          <label class="field" id="ai-baseurl-field">
+            <span data-i18n="baseUrl">Base URL</span>
+            <input type="url" id="ai-baseurl-input" placeholder="https://api.openai.com/v1" />
+          </label>
+
+          <label class="field">
+            <span data-i18n="apiKeys">API Keys (one per line)</span>
+            <textarea
+              id="ai-keys-input"
+              rows="5"
+              class="mono"
+              placeholder="Paste one API key per line. If one hits a limit, the next is used automatically."
+            ></textarea>
+          </label>
+
+          <div class="ai-options-row">
+            <label class="checkbox">
+              <input type="checkbox" id="ai-set-active" />
+              <span data-i18n="useAsActive">Use as active provider</span>
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" id="ai-fallback-check" />
+              <span data-i18n="autoFallback">Fallback to other providers if all keys fail</span>
+            </label>
+          </div>
+
+          <div class="ai-test-row">
+            <button type="button" class="btn btn-ghost" id="test-ai-btn" data-i18n="testConnection">Test Connection</button>
+            <span class="test-status" id="ai-test-status"></span>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <span class="modal-note-inline" data-i18n="localOnlyNote">Keys stay in local data/settings.json (never pushed).</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" data-close="ai-modal" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

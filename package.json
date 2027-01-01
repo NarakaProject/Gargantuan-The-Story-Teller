@@ -1,19 +1,13 @@
 {
-  "name": "gargantuan-the-story-teller",
-  "version": "0.1.0",
-  "description": "Local-first AI-powered interactive narrative platform (zero runtime dependencies).",
-  "private": true,
+  "name": "gargantuan",
+  "version": "2.0.0",
+  "description": "Ultra-lean local-first AI interactive narrative chat engine.",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js",
-    "test": "node --test tests/unit/*.test.js tests/integration/*.test.js tests/ui/*.test.js",
-    "test:unit": "node --test tests/unit/*.test.js",
-    "test:integration": "node --test tests/integration/*.test.js",
-    "test:ui": "node --test tests/ui/*.test.js"
-  },
-  "license": "UNLICENSED"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  }
 }
