@@ -153,8 +153,10 @@ function renderOverview() {
     nodes.push(el('div', { className: 'error-banner', role: 'alert', text: friendlyError(state.loadError, 'error.loadFailed') }));
   }
 
+  const worldsLabel = state.overviewStats.worlds === 1 ? t('overview.worldSingular') : t('overview.worldsCount');
+  const storiesLabel = state.overviewStats.stories === 1 ? t('overview.storySingular') : t('overview.storiesCount');
   const statsLine = state.overviewStats.loaded
-    ? `${state.overviewStats.worlds} ${t('overview.worldsCount')} · ${state.overviewStats.stories} ${t('overview.storiesCount')} · ${state.overviewStats.aiReady ? t('overview.statusAiReady') : t('overview.statusAiSetup')}`
+    ? `${state.overviewStats.worlds} ${worldsLabel} · ${state.overviewStats.stories} ${storiesLabel} · ${state.overviewStats.aiReady ? t('overview.statusAiReady') : t('overview.statusAiSetup')}`
     : null;
 
   nodes.push(

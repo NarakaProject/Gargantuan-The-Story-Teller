@@ -382,7 +382,7 @@ export function createNewSessionController({ showToast, onOpenSession }) {
           ? el('p', { className: 'body-muted', text: t('newSession.noCandidates') })
           : el(
               'ul',
-              { className: 'pack-list' },
+              { className: 'character-grid' },
               localState.candidates.map((cand) => {
                 const ch = cand.character;
                 const isSelected = localState.selectedCharId === ch.id;

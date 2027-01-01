@@ -247,6 +247,136 @@
   font-weight: 600;
 }
 
+.inline-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.compact-number {
+  width: 96px;
+}
+
+.flex-grow-field {
+  flex: 1 1 220px;
+}
+
+.disclosure {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+
+.disclosure-summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  list-style-position: outside;
+  padding: var(--space-1) 0;
+  user-select: none;
+}
+
+.disclosure-summary:hover {
+  color: var(--ink);
+}
+
+.disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+
+.provider-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: var(--space-2);
+}
+
+.provider-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.provider-tile:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.provider-tile.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.provider-tile-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.provider-tile-meta {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-tile-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.provider-tile-dot.is-ready {
+  background: var(--status-ok);
+}
+
+.provider-editor {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.character-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-3);
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(220px, 1.4fr);
+  gap: var(--space-3);
+  align-items: end;
+}
+
+@media (max-width: 760px) {
+  .form-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .planned-badge {
   font-family: var(--font-mono);
   font-size: 0.74rem;

@@ -59,6 +59,7 @@ export function createAiSettingsController({ showToast }) {
     currentSecretInput: '',
     newSecretInput: '',
     // M4.2 model discovery & searchable selector state
+    selectedEditorProviderId: null,
     discovery: {}, // providerId -> { status, source, cached, fetchedAt, errorCode, message, models[] }
     autoAttemptedKeys: new Set(),
     openSelectorId: null,
@@ -125,6 +126,10 @@ export function createAiSettingsController({ showToast }) {
       localState.vault = vaultRes.vault;
       localState.providersData = provRes;
       localState.autoLockInput = String(vaultRes.vault?.autoLockMinutes ?? 15);
+      if (!localState.selectedEditorProviderId || !(provRes.providers || []).some((p) => p.providerId === localState.selectedEditorProviderId)) {
+        const active = (provRes.providers || []).find((p) => p.isActive) || (provRes.providers || [])[0];
+        localState.selectedEditorProviderId = active ? active.providerId : null;
+      }
       syncDrafts(provRes);
       localState.loaded = true;
       triggerAutoDiscover(provRes);
@@ -541,14 +546,14 @@ export function createAiSettingsController({ showToast }) {
   function renderVaultSection() {
     const v = localState.vault;
     const stateLabel = t(`aiSettings.vaultState_${v.state}`);
-    const badgeClass = v.state === 'unlocked' ? 'active-badge' : 'tag-chip mono';
+    const badgeClass = v.state === 'unlocked' ? 'active-badge' : 'tag-chip';
 
     const bodyNodes = [];
     if (v.state === 'uninitialized') {
       bodyNodes.push(
         el('p', { className: 'body-muted', text: t('aiSettings.vaultCreateDesc') }),
-        el('div', { className: 'form-grid' }, [
-          el('label', { className: 'form-field' }, [
+        el('div', { className: 'inline-field-row' }, [
+          el('label', { className: 'form-field flex-grow-field' }, [
             el('span', { className: 'info-label', text: t('aiSettings.masterSecretLabel') }),
             el('input', {
               id: 'vault-master-secret',
@@ -561,20 +566,18 @@ export function createAiSettingsController({ showToast }) {
             })
           ]),
           el('label', { className: 'form-field' }, [
-            el('span', { className: 'info-label', text: t('aiSettings.autoLockLabel') }),
+            el('span', { className: 'info-label', text: t('aiSettings.autoLockShort') }),
             el('input', {
               id: 'vault-auto-lock',
               name: 'autoLockMinutes',
               type: 'number',
               min: '5',
               max: '60',
-              className: 'text-input',
+              className: 'text-input compact-number',
               value: localState.autoLockInput,
               onInput: (e) => { localState.autoLockInput = e.target.value; }
             })
-          ])
-        ]),
-        el('div', { className: 'button-row' }, [
+          ]),
           el('button', {
             type: 'button',
             className: 'btn btn-primary',
@@ -587,19 +590,19 @@ export function createAiSettingsController({ showToast }) {
     } else if (v.state === 'locked') {
       bodyNodes.push(
         el('p', { className: 'body-muted', text: `${t('aiSettings.vaultLockedDesc')} (${v.credentialCount})` }),
-        el('label', { className: 'form-field' }, [
-          el('span', { className: 'info-label', text: t('aiSettings.masterSecretLabel') }),
-          el('input', {
-            id: 'vault-unlock-secret',
-            name: 'masterSecret',
-            type: 'password',
-            autocomplete: 'current-password',
-            className: 'text-input',
-            value: localState.masterSecretInput,
-            onInput: (e) => { localState.masterSecretInput = e.target.value; }
-          })
-        ]),
-        el('div', { className: 'button-row' }, [
+        el('div', { className: 'inline-field-row' }, [
+          el('label', { className: 'form-field flex-grow-field' }, [
+            el('span', { className: 'info-label', text: t('aiSettings.masterSecretLabel') }),
+            el('input', {
+              id: 'vault-unlock-secret',
+              name: 'masterSecret',
+              type: 'password',
+              autocomplete: 'current-password',
+              className: 'text-input',
+              value: localState.masterSecretInput,
+              onInput: (e) => { localState.masterSecretInput = e.target.value; }
+            })
+          ]),
           el('button', {
             type: 'button',
             className: 'btn btn-primary',
@@ -613,8 +616,8 @@ export function createAiSettingsController({ showToast }) {
       bodyNodes.push(
         el('div', { className: 'error-banner', role: 'alert', text: t('aiSettings.vaultCorruptedDesc') }),
         v.hasBackup
-          ? el('div', { className: 'preview-box' }, [
-              el('label', { className: 'form-field' }, [
+          ? el('div', { className: 'inline-field-row' }, [
+              el('label', { className: 'form-field flex-grow-field' }, [
                 el('span', { className: 'info-label', text: t('aiSettings.masterSecretLabel') }),
                 el('input', {
                   id: 'vault-restore-secret',
@@ -635,23 +638,27 @@ export function createAiSettingsController({ showToast }) {
           : null
       );
     } else if (v.state === 'unlocked') {
+      const makeProviderOptgroup = (labelKey, ids) =>
+        el('optgroup', { label: t(labelKey) }, ids.map((pid) =>
+          el('option', {
+            value: pid,
+            text: SHORT_LABELS[pid] || pid,
+            selected: localState.credProviderId === pid ? 'selected' : null
+          })
+        ));
+
       bodyNodes.push(
-        el('div', { className: 'button-row' }, [
-          el('button', {
-            type: 'button',
-            className: 'btn btn-secondary',
-            text: t('aiSettings.lockVaultBtn'),
-            onClick: handleVaultLock
-          }),
+        // Clean single-row Auto-lock control
+        el('div', { className: 'inline-field-row' }, [
           el('label', { className: 'form-field' }, [
-            el('span', { className: 'info-label', text: t('aiSettings.autoLockLabel') }),
+            el('span', { className: 'info-label', text: t('aiSettings.autoLockShort') }),
             el('input', {
               id: 'vault-auto-lock-edit',
               name: 'autoLockMinutes',
               type: 'number',
               min: '5',
               max: '60',
-              className: 'text-input',
+              className: 'text-input compact-number',
               value: localState.autoLockInput,
               onInput: (e) => { localState.autoLockInput = e.target.value; }
             })
@@ -663,21 +670,23 @@ export function createAiSettingsController({ showToast }) {
             onClick: handleAutoLockSave
           })
         ]),
-        // Single credential form
+        // Clean single-key form (dropdown instead of 9-button wrapped bar!)
         el('div', { className: 'preview-box' }, [
           el('strong', { text: t('aiSettings.addCredTitle') }),
-          el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.providerLabel') },
-            PROVIDER_ORDER.map((pid) =>
-              el('button', {
-                type: 'button',
-                className: 'segmented-btn',
-                'aria-pressed': localState.credProviderId === pid ? 'true' : 'false',
-                text: SHORT_LABELS[pid] || pid,
-                onClick: () => { localState.credProviderId = pid; renderCurrent(); }
-              })
-            )
-          ),
-          el('div', { className: 'form-grid' }, [
+          el('div', { className: 'form-grid-3' }, [
+            el('label', { className: 'form-field' }, [
+              el('span', { className: 'info-label', text: t('aiSettings.providerLabel') }),
+              el('select', {
+                id: 'cred-provider-select',
+                className: 'text-input',
+                value: localState.credProviderId,
+                onChange: (e) => { localState.credProviderId = e.target.value; }
+              }, [
+                makeProviderOptgroup('aiSettings.groupOfficial', ['groq', 'gemini', 'openai', 'openrouter', 'anthropic']),
+                makeProviderOptgroup('aiSettings.groupCustom', ['openai_compatible', 'anthropic_compatible']),
+                makeProviderOptgroup('aiSettings.groupLocal', ['ollama', 'local_openai_compatible'])
+              ])
+            ]),
             el('label', { className: 'form-field' }, [
               el('span', { className: 'info-label', text: t('aiSettings.credLabelLabel') }),
               el('input', {
@@ -712,71 +721,73 @@ export function createAiSettingsController({ showToast }) {
             })
           ])
         ]),
-        // M4.1 Batch API-Key Import
-        el('div', { className: 'preview-box', id: 'batch-import-panel' }, [
-          el('strong', { text: t('aiSettings.batchTitle') }),
-          el('p', { className: 'body-muted', text: t('aiSettings.batchDesc') }),
-          el('textarea', {
-            id: 'batch-keys-input',
-            name: 'batchKeys',
-            className: 'text-area mono',
-            rows: '5',
-            placeholder: 'Groq #1 | gsk_...\nGemini #1 | AIza...\nOpenAI | sk-...\nOpenRouter #1 | sk-or-...\nAnthropic #1 | sk-ant-...',
-            value: localState.batchText,
-            onInput: (e) => { localState.batchText = e.target.value; }
-          }),
-          el('div', { className: 'button-row' }, [
-            el('button', {
-              type: 'button',
-              className: 'btn btn-secondary',
-              disabled: localState.submitting,
-              text: t('aiSettings.batchPreviewBtn'),
-              onClick: handleBatchPreview
-            })
-          ]),
-          localState.batchReport
-            ? el('div', {
-                className: 'notice-box mono',
-                text: `${t('aiSettings.batchReportPrefix')}: +${localState.batchReport.importedCount} imported · ${localState.batchReport.skippedCount} duplicate · ${localState.batchReport.invalidCount} invalid · ${localState.batchReport.unsupportedCount} unsupported`
-              })
-            : null,
-          localState.batchPreview ? renderBatchPreview(localState.batchPreview) : null
-        ]),
-        // Change master secret
-        el('div', { className: 'sub-card' }, [
-          el('strong', { text: t('aiSettings.changeSecretTitle') }),
-          el('div', { className: 'form-grid' }, [
-            el('label', { className: 'form-field' }, [
-              el('span', { className: 'info-label', text: t('aiSettings.currentSecretLabel') }),
-              el('input', {
-                id: 'vault-current-secret',
-                name: 'currentSecret',
-                type: 'password',
-                className: 'text-input',
-                value: localState.currentSecretInput,
-                onInput: (e) => { localState.currentSecretInput = e.target.value; }
+        // Collapsible Batch API-Key Import
+        el('details', { className: 'disclosure', id: 'batch-import-panel' }, [
+          el('summary', { className: 'disclosure-summary', text: t('aiSettings.batchTitle') }),
+          el('div', { className: 'disclosure-body' }, [
+            el('p', { className: 'body-muted', text: t('aiSettings.batchDesc') }),
+            el('textarea', {
+              id: 'batch-keys-input',
+              name: 'batchKeys',
+              className: 'text-area mono',
+              rows: '4',
+              placeholder: 'Groq #1 | gsk_...\nGemini #1 | AIza...\nOpenAI | sk-...\nAnthropic #1 | sk-ant-...',
+              value: localState.batchText,
+              onInput: (e) => { localState.batchText = e.target.value; }
+            }),
+            el('div', { className: 'button-row' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                disabled: localState.submitting,
+                text: t('aiSettings.batchPreviewBtn'),
+                onClick: handleBatchPreview
               })
             ]),
-            el('label', { className: 'form-field' }, [
-              el('span', { className: 'info-label', text: t('aiSettings.newSecretLabel') }),
-              el('input', {
-                id: 'vault-new-secret',
-                name: 'newSecret',
-                type: 'password',
-                className: 'text-input',
-                value: localState.newSecretInput,
-                onInput: (e) => { localState.newSecretInput = e.target.value; }
+            localState.batchReport
+              ? el('div', {
+                  className: 'notice-box',
+                  text: `${t('aiSettings.batchReportPrefix')}: +${localState.batchReport.importedCount} · ${localState.batchReport.skippedCount} duplicate · ${localState.batchReport.invalidCount} invalid`
+                })
+              : null,
+            localState.batchPreview ? renderBatchPreview(localState.batchPreview) : null
+          ])
+        ]),
+        // Collapsible Change Password (button aligned properly!)
+        el('details', { className: 'disclosure' }, [
+          el('summary', { className: 'disclosure-summary', text: t('aiSettings.changeSecretTitle') }),
+          el('div', { className: 'disclosure-body' }, [
+            el('div', { className: 'inline-field-row' }, [
+              el('label', { className: 'form-field flex-grow-field' }, [
+                el('span', { className: 'info-label', text: t('aiSettings.currentSecretLabel') }),
+                el('input', {
+                  id: 'vault-current-secret',
+                  name: 'currentSecret',
+                  type: 'password',
+                  className: 'text-input',
+                  value: localState.currentSecretInput,
+                  onInput: (e) => { localState.currentSecretInput = e.target.value; }
+                })
+              ]),
+              el('label', { className: 'form-field flex-grow-field' }, [
+                el('span', { className: 'info-label', text: t('aiSettings.newSecretLabel') }),
+                el('input', {
+                  id: 'vault-new-secret',
+                  name: 'newSecret',
+                  type: 'password',
+                  className: 'text-input',
+                  value: localState.newSecretInput,
+                  onInput: (e) => { localState.newSecretInput = e.target.value; }
+                })
+              ]),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                disabled: localState.submitting,
+                text: t('aiSettings.changeSecretBtn'),
+                onClick: handleChangeMasterSecret
               })
             ])
-          ]),
-          el('div', { className: 'button-row' }, [
-            el('button', {
-              type: 'button',
-              className: 'btn btn-secondary',
-              disabled: localState.submitting,
-              text: t('aiSettings.changeSecretBtn'),
-              onClick: handleChangeMasterSecret
-            })
           ])
         ])
       );
@@ -784,8 +795,21 @@ export function createAiSettingsController({ showToast }) {
 
     return el('section', { className: 'panel', id: 'vault-panel' }, [
       el('div', { className: 'panel-header' }, [
-        el('h2', { className: 'section-heading', text: t('aiSettings.vaultHeading') }),
-        el('span', { className: badgeClass, text: stateLabel })
+        el('div', {}, [
+          el('h2', { className: 'section-heading', text: t('aiSettings.vaultHeading') }),
+          el('p', { className: 'body-muted', text: t('aiSettings.securityBoundaryNote') })
+        ]),
+        el('div', { className: 'button-row' }, [
+          el('span', { className: badgeClass, text: stateLabel }),
+          v.state === 'unlocked'
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                text: t('aiSettings.lockVaultBtn'),
+                onClick: handleVaultLock
+              })
+            : null
+        ])
       ]),
       ...bodyNodes
     ]);
@@ -1057,40 +1081,27 @@ export function createAiSettingsController({ showToast }) {
       ? Boolean(p.config.baseUrl)
       : (localState.vault.state === 'unlocked' && p.credentialCount > 0);
 
-    return el('div', { className: p.isActive ? 'pack-card is-active' : 'pack-card', id: `provider-card-${p.providerId}` }, [
-      el('div', { className: 'pack-card-header' }, [
+    return el('div', { className: 'provider-editor', id: `provider-card-${p.providerId}` }, [
+      el('div', { className: 'panel-header' }, [
         el('div', { className: 'button-row' }, [
-          el('strong', { text: p.displayName }),
+          el('strong', { className: 'section-heading', text: p.displayName }),
+          p.isActive ? el('span', { className: 'active-badge', text: t('aiSettings.defaultBadge') }) : null,
           p.apiKeyOptional ? el('span', { className: 'tag-chip', text: t('aiSettings.apiKeyOptionalBadge') }) : null
         ]),
-        el('span', {
-          className: p.credentialStatus === 'ready' || p.credentialStatus === 'optional' ? 'active-badge' : 'tag-chip',
-          text: p.enabled
-            ? (t(`aiSettings.credStatus_${p.credentialStatus}`) || p.credentialStatus)
-            : t('aiSettings.credStatus_disabled')
-        })
-      ]),
-      el('div', { className: 'button-row' }, [
-        el('button', {
-          type: 'button',
-          className: 'btn btn-secondary',
-          text: p.enabled ? t('aiSettings.disableProviderBtn') : t('aiSettings.enableProviderBtn'),
-          onClick: () => handleToggleProviderEnabled(p.providerId, !p.enabled)
-        }),
-        el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.selectionModeLabel') }, [
+        el('div', { className: 'button-row' }, [
+          !p.isActive
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                text: t('aiSettings.setDefaultBtn'),
+                onClick: () => handleSetActiveProvider(p.providerId)
+              })
+            : null,
           el('button', {
             type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': p.config.selectionMode === 'manual' ? 'true' : 'false',
-            text: t('aiSettings.modeManual'),
-            onClick: () => handleSetSelectionMode(p.providerId, 'manual')
-          }),
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': p.config.selectionMode === 'auto' ? 'true' : 'false',
-            text: t('aiSettings.modeAuto'),
-            onClick: () => handleSetSelectionMode(p.providerId, 'auto')
+            className: 'btn btn-secondary',
+            text: p.enabled ? t('aiSettings.disableProviderBtn') : t('aiSettings.enableProviderBtn'),
+            onClick: () => handleToggleProviderEnabled(p.providerId, !p.enabled)
           })
         ])
       ]),
@@ -1136,62 +1147,7 @@ export function createAiSettingsController({ showToast }) {
             el('span', { className: 'field-hint', text: t('aiSettings.allowLanHint') })
           ])
         : null,
-      p.supportsAttributionHeaders
-        ? el('div', { className: 'form-grid' }, [
-            el('label', { className: 'form-field' }, [
-              el('span', { className: 'info-label', text: 'HTTP-Referer (optional)' }),
-              el('input', {
-                id: `referer-${p.providerId}`,
-                name: 'httpReferer',
-                type: 'url',
-                className: 'text-input',
-                value: draft.httpReferer,
-                onInput: (e) => { draft.httpReferer = e.target.value; }
-              })
-            ]),
-            el('label', { className: 'form-field' }, [
-              el('span', { className: 'info-label', text: 'X-Title (optional)' }),
-              el('input', {
-                id: `xtitle-${p.providerId}`,
-                name: 'xTitle',
-                type: 'text',
-                className: 'text-input',
-                value: draft.xTitle,
-                onInput: (e) => { draft.xTitle = e.target.value; }
-              })
-            ])
-          ])
-        : null,
       renderModelSelector(p, draft),
-      el('div', { className: 'form-grid' }, [
-        el('label', { className: 'form-field' }, [
-          el('span', { className: 'info-label', text: t('aiSettings.temperatureLabel') }),
-          el('input', {
-            id: `temp-${p.providerId}`,
-            name: 'temperature',
-            type: 'number',
-            step: '0.1',
-            min: '0',
-            max: '1.5',
-            className: 'text-input',
-            value: draft.temperature,
-            onInput: (e) => { draft.temperature = e.target.value; }
-          })
-        ]),
-        el('label', { className: 'form-field' }, [
-          el('span', { className: 'info-label', text: t('aiSettings.maxTokensLabel') }),
-          el('input', {
-            id: `maxtok-${p.providerId}`,
-            name: 'maxOutputTokens',
-            type: 'number',
-            min: '128',
-            max: '4096',
-            className: 'text-input',
-            value: draft.maxOutputTokens,
-            onInput: (e) => { draft.maxOutputTokens = e.target.value; }
-          })
-        ])
-      ]),
       el('div', { className: 'button-row' }, [
         el('button', {
           type: 'button',
@@ -1208,100 +1164,195 @@ export function createAiSettingsController({ showToast }) {
         })
       ]),
       testRes ? renderTestResultBox(testRes, { id: `test-result-${p.providerId}` }) : null,
-      // Per-provider Credential Pool list (visible when vault unlocked)
-      localState.vault.state === 'unlocked' && p.credentials.length > 0
-        ? el(
-            'ul',
-            { className: 'pack-list' },
-            p.credentials.map((cred) => {
-              const confirming = localState.confirmDeleteCredId === cred.id;
-              const credRes = localState.credTestResults[cred.id];
-              return el('li', { className: cred.isActive ? 'sub-card is-active' : 'sub-card' }, [
-                el('div', { className: 'pack-card-header' }, [
-                  el('strong', { text: `${cred.label} (${cred.keyMask})` }),
-                  el('span', {
-                    className: cred.healthState === 'healthy' ? 'active-badge' : 'tag-chip mono',
-                    text: t(`aiSettings.health_${cred.healthState}`)
+      // Advanced options collapsed cleanly for non-technical users
+      el('details', { className: 'disclosure' }, [
+        el('summary', { className: 'disclosure-summary', text: t('aiSettings.advancedOptions') }),
+        el('div', { className: 'disclosure-body' }, [
+          el('div', { className: 'form-grid' }, [
+            el('label', { className: 'form-field' }, [
+              el('span', { className: 'info-label', text: t('aiSettings.temperatureLabel') }),
+              el('input', {
+                id: `temp-${p.providerId}`,
+                name: 'temperature',
+                type: 'number',
+                step: '0.1',
+                min: '0',
+                max: '1.5',
+                className: 'text-input',
+                value: draft.temperature,
+                onInput: (e) => { draft.temperature = e.target.value; }
+              })
+            ]),
+            el('label', { className: 'form-field' }, [
+              el('span', { className: 'info-label', text: t('aiSettings.maxTokensLabel') }),
+              el('input', {
+                id: `maxtok-${p.providerId}`,
+                name: 'maxOutputTokens',
+                type: 'number',
+                min: '128',
+                max: '4096',
+                className: 'text-input',
+                value: draft.maxOutputTokens,
+                onInput: (e) => { draft.maxOutputTokens = e.target.value; }
+              })
+            ])
+          ]),
+          el('div', { className: 'control-row' }, [
+            el('span', { className: 'info-label', text: t('aiSettings.selectionModeLabel') }),
+            el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.selectionModeLabel') }, [
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': p.config.selectionMode === 'manual' ? 'true' : 'false',
+                text: t('aiSettings.modeManual'),
+                onClick: () => handleSetSelectionMode(p.providerId, 'manual')
+              }),
+              el('button', {
+                type: 'button',
+                className: 'segmented-btn',
+                'aria-pressed': p.config.selectionMode === 'auto' ? 'true' : 'false',
+                text: t('aiSettings.modeAuto'),
+                onClick: () => handleSetSelectionMode(p.providerId, 'auto')
+              })
+            ])
+          ]),
+          p.supportsAttributionHeaders
+            ? el('div', { className: 'form-grid' }, [
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: 'HTTP-Referer (optional)' }),
+                  el('input', {
+                    id: `referer-${p.providerId}`,
+                    name: 'httpReferer',
+                    type: 'url',
+                    className: 'text-input',
+                    value: draft.httpReferer,
+                    onInput: (e) => { draft.httpReferer = e.target.value; }
                   })
                 ]),
-                el('div', { className: 'button-row' }, [
-                  el('button', {
-                    type: 'button',
-                    className: cred.isActive ? 'btn btn-secondary' : 'btn btn-primary',
-                    disabled: cred.isActive,
-                    text: cred.isActive ? t('aiSettings.activeCredBtn') : t('aiSettings.useCredBtn'),
-                    onClick: () => handleSetActiveCredential(p.providerId, cred.id)
-                  }),
-                  el('button', {
-                    type: 'button',
-                    className: 'btn btn-secondary',
-                    text: cred.enabled ? t('aiSettings.disableCredBtn') : t('aiSettings.enableCredBtn'),
-                    onClick: () => handleToggleCredentialEnabled(p.providerId, cred.id, !cred.enabled)
-                  }),
-                  el('button', {
-                    type: 'button',
-                    className: 'btn btn-secondary',
-                    text: t('aiSettings.checkHealthBtn'),
-                    onClick: () => handleTestSingleCredential(p.providerId, cred.id)
-                  }),
-                  !confirming
-                    ? el('button', {
-                        type: 'button',
-                        className: 'btn btn-danger-outline',
-                        text: t('library.deleteBtn'),
-                        onClick: () => { localState.confirmDeleteCredId = cred.id; renderCurrent(); }
-                      })
-                    : el('button', {
-                        type: 'button',
-                        className: 'btn btn-danger-outline',
-                        text: t('library.confirmDeleteBtn'),
-                        onClick: () => handleDeleteCredential(cred.id)
-                      }),
-                  confirming
-                    ? el('button', {
-                        type: 'button',
-                        className: 'btn btn-secondary',
-                        text: t('library.cancelBtn'),
-                        onClick: () => { localState.confirmDeleteCredId = null; renderCurrent(); }
-                      })
-                    : null
-                ]),
-                credRes ? renderTestResultBox(credRes, { compact: true }) : null
-              ]);
-            })
-          )
+                el('label', { className: 'form-field' }, [
+                  el('span', { className: 'info-label', text: 'X-Title (optional)' }),
+                  el('input', {
+                    id: `xtitle-${p.providerId}`,
+                    name: 'xTitle',
+                    type: 'text',
+                    className: 'text-input',
+                    value: draft.xTitle,
+                    onInput: (e) => { draft.xTitle = e.target.value; }
+                  })
+                ])
+              ])
+            : null
+        ])
+      ]),
+      // Per-provider Credential Pool list (visible when vault unlocked & keys exist)
+      localState.vault.state === 'unlocked' && p.credentials.length > 0
+        ? el('div', { className: 'inspector-block' }, [
+            el('span', { className: 'info-label', text: t('aiSettings.keysForService') }),
+            el(
+              'ul',
+              { className: 'pack-list' },
+              p.credentials.map((cred) => {
+                const confirming = localState.confirmDeleteCredId === cred.id;
+                const credRes = localState.credTestResults[cred.id];
+                return el('li', { className: cred.isActive ? 'sub-card is-active' : 'sub-card' }, [
+                  el('div', { className: 'pack-card-header' }, [
+                    el('strong', { text: `${cred.label} (${cred.keyMask})` }),
+                    el('span', {
+                      className: cred.healthState === 'healthy' ? 'active-badge' : 'tag-chip',
+                      text: t(`aiSettings.health_${cred.healthState}`)
+                    })
+                  ]),
+                  el('div', { className: 'button-row' }, [
+                    el('button', {
+                      type: 'button',
+                      className: cred.isActive ? 'btn btn-secondary' : 'btn btn-primary',
+                      disabled: cred.isActive,
+                      text: cred.isActive ? t('aiSettings.activeCredBtn') : t('aiSettings.useCredBtn'),
+                      onClick: () => handleSetActiveCredential(p.providerId, cred.id)
+                    }),
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary',
+                      text: cred.enabled ? t('aiSettings.disableCredBtn') : t('aiSettings.enableCredBtn'),
+                      onClick: () => handleToggleCredentialEnabled(p.providerId, cred.id, !cred.enabled)
+                    }),
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary',
+                      text: t('aiSettings.checkHealthBtn'),
+                      onClick: () => handleTestSingleCredential(p.providerId, cred.id)
+                    }),
+                    !confirming
+                      ? el('button', {
+                          type: 'button',
+                          className: 'btn btn-danger-outline',
+                          text: t('library.deleteBtn'),
+                          onClick: () => { localState.confirmDeleteCredId = cred.id; renderCurrent(); }
+                        })
+                      : el('button', {
+                          type: 'button',
+                          className: 'btn btn-danger-outline',
+                          text: t('library.confirmDeleteBtn'),
+                          onClick: () => handleDeleteCredential(cred.id)
+                        }),
+                    confirming
+                      ? el('button', {
+                          type: 'button',
+                          className: 'btn btn-secondary',
+                          text: t('library.cancelBtn'),
+                          onClick: () => { localState.confirmDeleteCredId = null; renderCurrent(); }
+                        })
+                      : null
+                  ]),
+                  credRes ? renderTestResultBox(credRes, { compact: true }) : null
+                ]);
+              })
+            )
+          ])
         : null
     ]);
   }
 
   function renderProvidersSection() {
     const pd = localState.providersData;
-    const official = pd.providers.filter((p) => (p.category || 'official') === 'official');
-    const custom = pd.providers.filter((p) => p.category === 'custom');
-    const local = pd.providers.filter((p) => p.category === 'local');
+    const selected = pd.providers.find((p) => p.providerId === localState.selectedEditorProviderId)
+      || pd.providers.find((p) => p.isActive)
+      || pd.providers[0];
+
+    const renderTile = (p) => {
+      const isSelected = selected && selected.providerId === p.providerId;
+      const isReady = p.enabled && (p.credentialStatus === 'ready' || p.credentialStatus === 'optional');
+      const statusText = p.enabled
+        ? (t(`aiSettings.credStatus_${p.credentialStatus}`) || p.credentialStatus)
+        : t('aiSettings.credStatus_disabled');
+      return el('button', {
+        type: 'button',
+        className: isSelected ? 'provider-tile is-selected' : 'provider-tile',
+        'aria-pressed': isSelected ? 'true' : 'false',
+        onClick: () => {
+          localState.selectedEditorProviderId = p.providerId;
+          localState.openSelectorId = null;
+          renderCurrent();
+        }
+      }, [
+        el('span', { className: 'provider-tile-name', text: SHORT_LABELS[p.providerId] || p.displayName }),
+        el('span', { className: 'provider-tile-meta' }, [
+          el('span', { className: isReady ? 'provider-tile-dot is-ready' : 'provider-tile-dot', 'aria-hidden': 'true' }),
+          el('span', { text: p.isActive ? `${t('aiSettings.defaultBadge')} · ${statusText}` : statusText })
+        ])
+      ]);
+    };
 
     return el('section', { className: 'panel', id: 'providers-panel' }, [
       el('div', { className: 'panel-header' }, [
         el('h2', { className: 'section-heading', text: t('aiSettings.providersHeading') }),
-        el('span', { className: pd.ready ? 'active-badge' : 'tag-chip mono', text: pd.ready ? t('aiSettings.readyBadge') : t('aiSettings.notReadyBadge') })
+        el('div', { className: 'button-row' }, [
+          el('span', { className: pd.ready ? 'active-badge' : 'tag-chip', text: pd.ready ? t('aiSettings.readyBadge') : t('aiSettings.notReadyBadge') }),
+          el('button', { type: 'button', className: 'btn btn-secondary', text: t('library.refreshBtn'), onClick: refresh })
+        ])
       ]),
-      el('div', { className: 'segmented', role: 'group', 'aria-label': t('aiSettings.activeProviderLabel') },
-        pd.providers.map((p) =>
-          el('button', {
-            type: 'button',
-            className: 'segmented-btn',
-            'aria-pressed': p.isActive ? 'true' : 'false',
-            text: SHORT_LABELS[p.providerId] || p.displayName,
-            onClick: () => handleSetActiveProvider(p.providerId)
-          })
-        )
-      ),
-      official.length > 0 ? el('h3', { className: 'provider-group-heading', text: t('aiSettings.groupOfficial') }) : null,
-      ...official.map(renderProviderCard),
-      custom.length > 0 ? el('h3', { className: 'provider-group-heading', text: t('aiSettings.groupCustom') }) : null,
-      ...custom.map(renderProviderCard),
-      local.length > 0 ? el('h3', { className: 'provider-group-heading', text: t('aiSettings.groupLocal') }) : null,
-      ...local.map(renderProviderCard)
+      el('div', { className: 'provider-picker-grid', role: 'group', 'aria-label': t('aiSettings.activeProviderLabel') }, pd.providers.map(renderTile)),
+      selected ? renderProviderCard(selected) : null
     ]);
   }
 
@@ -1322,15 +1373,8 @@ export function createAiSettingsController({ showToast }) {
     replaceChildren(
       container,
       localState.error ? el('div', { className: 'error-banner', role: 'alert', text: localState.error }) : null,
-      el('section', { className: 'panel' }, [
-        el('div', { className: 'panel-header' }, [
-          el('p', { className: 'body-muted', text: t('aiSettings.desc') }),
-          el('button', { type: 'button', className: 'btn btn-secondary', text: t('library.refreshBtn'), onClick: refresh })
-        ]),
-        el('div', { className: 'notice-box', text: t('aiSettings.securityBoundaryNote') })
-      ]),
-      localState.vault ? renderVaultSection() : null,
-      localState.providersData ? renderProvidersSection() : null
+      localState.providersData ? renderProvidersSection() : null,
+      localState.vault ? renderVaultSection() : null
     );
   }
 
