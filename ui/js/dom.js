@@ -22,6 +22,10 @@ export function el(tag, props = {}, children = []) {
       node.className = String(value);
     } else if (key === 'text') {
       node.textContent = String(value);
+    } else if (key === 'value' && (tag === 'textarea' || tag === 'input' || tag === 'select')) {
+      node.value = String(value);
+    } else if (key === 'checked' && tag === 'input') {
+      node.checked = Boolean(value);
     } else if (key === 'dataset' && typeof value === 'object') {
       for (const [dk, dv] of Object.entries(value)) {
         if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);

@@ -11,7 +11,7 @@
 - `data/vault/vault.enc.json` & `vault.enc.bak` — Encrypted credential vault & rolling encrypted backup (never exported).
 - `data/narratives/<packId>.json` & `<packId>.docs/` — Narrative Packs (`1.1.0`) and lossless raw sidecars.
 - `data/characters/<packId>.{json,integrations.json,drafts.json}` — Characters, immutable revision chains, `SessionInitDraft` (`draft_awaiting_m5`).
-- `data/sessions/` — Reserved for M5 (untouched by M1–M4).
+- `data/sessions/<sessionId>/` — M5 persistent story sessions: immutable `session.json` frozen baseline, mutable `metadata.json`, authoritative `state.json`, checksummed append-only `turns.jsonl` & `summaries.jsonl` (`storage/jsonl.js`).
 
 ## 3. Credential Vault (`vault/envelope.js`, `vault/service.js`)
 - **KDF:** Async `crypto.scrypt` (`N=131072`, `r=8`, `p=1`, `keyLength=32`, `maxmem=320 MiB`, `NFKC` normalization, 32-byte random salt, master secret 12 chars–1024 B). Strict pre-execution parameter bounds validate `128*N*r + 128*r*p + 256*r <= 300 MiB`.
@@ -21,10 +21,15 @@
 - **F6 Lock & Lease Sync:** `lock()` coalesces concurrent calls via `lockPromise`, sets `state = 'locking'` immediately (rejecting new `withCredential()` with `423`), aborts `sessionAbortController`, waits for active credential leases (≤ 5s), then zero-fills `dek`/`recordKey`/`manifestKey` and clears registered secrets.
 
 ## 4. Provider Engine (`providers/`)
-- **Closed Registry (`providers/registry.js`):** Hardcoded `groq` and `gemini` adapters only. Zero dynamic module imports, zero custom endpoints.
-- **Adapters (`providers/adapters/{groq,gemini}.js`):** Native `fetch`, fixed official HTTPS origins, `redirect: 'error'`, header-only auth (`Authorization: Bearer` / `x-goog-api-key`, never query params), `readBoundedUtf8Stream` (`256 KiB` decompressed cap), strict refusal/truncation/JSON checks, server-side `healthCheck` & live `listModels`.
-- **Prompt Builder (`providers/prompt-builder.js`):** Versioned `char_integration_v1`; system rules separated from `UNTRUSTED_NARRATIVE_DATA` JSON (`24 KiB` deterministic context budget). Zero credentials or local paths ever enter prompts.
-- **Orchestrator (`providers/orchestrator.js`):** Concurrency semaphore (`2` per provider / `4` global, idempotent release), combined `AbortSignal` (client disconnect + vault lock + shutdown + `45s`/`75s` deadlines), bounded retry (max 2 attempts for transient `429`/`502`/`503`/`504`/network only).
+- **Closed Registry (`providers/registry.js`):** **9** static providers across Official (`groq`, `gemini`, `openai`, `openrouter`, `anthropic`), Custom HTTPS (`openai_compatible`, `anthropic_compatible`), and Local (`ollama`, `local_openai_compatible`, `apiKeyOptional: true`). Zero dynamic module imports.
+- **Outbound Network Safety (`providers/endpoint-validator.js`, `providers/safe-http.js`):** Strict HTTPS public-only policy for custom endpoints; loopback HTTP always allowed and RFC1918/ULA/`.local` opt-in (`allowLan`) for local providers; metadata/link-local/unspecified/multicast/public-HTTP always blocked; request-scoped DNS validation + socket-pinned `lookup` (`agent: false`, TLS SNI + `rejectUnauthorized: true`, `redirect: 'error'`).
+- **Task-Neutral Execution (`providers/orchestrator.js`):** `executeStructured()` powers M3 character integration, M5 openings, `SAY`/`DO`/`EVENT`/`FREEFORM` turns, and continuity summarization through the same concurrency semaphore (`2` per provider / `4` global), credential pool rotation, cooldowns, optional-key local execution, combined `AbortSignal`, and `45s`/`75s` deadlines.
+- **Prompt Builders:** `providers/prompt-builder.js` (`char_integration_v1`, `24 KiB` budget) and `sessions/prompt-builder.js` (`narrative_turn_v1`, configurable `48 KiB` default budget separating canon, approved character knowledge, frozen/live excerpts, authoritative state, summaries, recent turns, and latest input).
+
+## 5. Story Session Runtime (`sessions/`, `storage/sessions-store.js`)
+- **M5.0 Document Excerpts (`narratives/context-provider.js`):** `getDocumentExcerpts()` reads verified raw `.docs/` sidecar slices under read leases with deterministic keyword/section scoring, UTF-8-safe truncation, provenance, and `excerptSha256`.
+- **M5.1–M5.4 Lifecycle & Continuity:** Immutable `session.json` frozen baseline keeps active stories reproducible even if source packs are edited/deleted. Two-phase per-session locking guards turn generation and regeneration; `idempotencyKey` prevents duplicate turns; `expectedLastSeq` prevents race overwrites; `validateAndApplyStateDelta()` enforces server-owned state; `parseNarrativeTurnOutput()` provides safe prose-only fallback (D3); `summaries.jsonl` holds manual or opt-in rolling summaries subordinate to `state.json`.
+- **Session API:** `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/:sessionId`, `POST /api/sessions/:sessionId/{opening,turns,turns/regenerate,summarize}` (only `/api/exports*` remains `501 NOT_IMPLEMENTED` for M7).
 
 ## 5. M3 Integration Hardening (`characters/`)
 - **F5 Stable Discovery (`characters/discovery.js`):** Composite source hash IDs (`canonicalSha256([doc.id, sec.id, normName])` / `[doc.id, sectionKey, normName]`) replace global counters. Stale `resolutions[]` referencing deleted/renamed candidates surface as `staleResolutions[]` (`needs_review`).

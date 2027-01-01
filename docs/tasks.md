@@ -22,3 +22,11 @@
 - [x] Hotfix A: DNS resolution validation + request-scoped socket-pinned `providers/safe-http.js`
 - [x] Hotfix B: Separated Anthropic `healthCheck()` connectivity semantics + EN/ID warning UI
 - [x] Tests (`108/108` PASS), live Chrome verification (`6/6` PASS), `M4.2.1_REPORT.md`, commit & public push
+
+## M5.0–M5.4 — Interactive Narrative Runtime
+- [x] M5.0: Task-neutral `executeStructured()` + `getDocumentExcerpts()` (`0119226`)
+- [x] M5.1: Persistent sessions store, frozen baselines, recovery & `/api/sessions` CRUD (`ba1548c`)
+- [x] M5.2: Turn pipeline, `SAY`/`DO`/`EVENT`/`FREEFORM`, budgeting & prose-only fallback (`35b254c`)
+- [x] M5.4: Continuity summarizer, opt-in auto-summarize & 21-step E2E test (`50a8425`)
+- [x] M5.3: Reading-first `#gameplay` UI, state drawer & session resume (`e0d7e3b`)
+- [x] Live Chrome verification, composer textarea/disabled fix, docs update & public push (`115/115` PASS)

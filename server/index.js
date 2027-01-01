@@ -8,11 +8,13 @@ import { parseBatchCredentials, sanitizeBatchPreview } from '../providers/batch-
 import { ProviderConfigStore } from '../providers/config-store.js';
 import { ProviderOrchestrator } from '../providers/orchestrator.js';
 import { createLogger } from '../security/redactor.js';
+import { SessionsService } from '../sessions/service.js';
 import { readJson, writeJsonAtomic } from '../storage/atomic.js';
 import { CharactersStore } from '../storage/characters-store.js';
 import { NarrativeStore } from '../storage/narratives-store.js';
 import { createPackLockCoordinator } from '../storage/pack-lock.js';
 import { ensureDataLayout, PathSecurityError, resolveInside } from '../storage/paths.js';
+import { SessionsStore } from '../storage/sessions-store.js';
 import { VaultService } from '../vault/service.js';
 import { loadConfig } from './config.js';
 import {
@@ -39,7 +41,6 @@ const DEFAULT_SETTINGS = {
 };
 
 const PLANNED_API_MILESTONES = [
-  { prefix: '/api/sessions', milestone: 'M5', label: 'Interactive Narrative & Sessions' },
   { prefix: '/api/exports', milestone: 'M7', label: 'Export, Import & Previewer' }
 ];
 
@@ -148,6 +149,13 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
 
   const charactersService = new CharactersService(narrativeService, charactersStore, {
     generationPort: deps.generationPort || providerOrchestrator
+  });
+
+  // M5 — Story Session Engine (frozen baselines, JSONL turns & summaries)
+  const sessionsStore = new SessionsStore(layout, { logger });
+  const sessionsService = new SessionsService(narrativeService, charactersService, sessionsStore, {
+    providerOrchestrator,
+    logger
   });
 
   const router = createRouter();
@@ -461,6 +469,91 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     const body = await readJsonBody(req, config.maxBodyBytes);
     const result = await charactersService.createCharacter(params.packId, body);
     sendJson(res, 201, { ...result, requestId });
+  });
+
+  // M5 — Story Sessions CRUD routes
+  router.get('/api/sessions', async (_req, res, { requestId }) => {
+    const data = await sessionsService.list();
+    sendJson(res, 200, { ...data, requestId });
+  });
+
+  router.post('/api/sessions', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const created = await sessionsService.create(body);
+    sendJson(res, 201, { ...created, requestId });
+  });
+
+  router.get(/^\/api\/sessions\/(?<sessionId>[^/]+)$/, async (_req, res, { requestId, params, query }) => {
+    const offset = query.get('offset') !== null ? Number.parseInt(query.get('offset'), 10) : 0;
+    const limit = query.get('limit') !== null ? Number.parseInt(query.get('limit'), 10) : 100;
+    const result = await sessionsService.get(params.sessionId, { offset, limit });
+    sendJson(res, 200, { ...result, requestId });
+  });
+
+  router.patch(/^\/api\/sessions\/(?<sessionId>[^/]+)$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const result = await sessionsService.update(params.sessionId, body);
+    sendJson(res, 200, { ...result, requestId });
+  });
+
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/opening$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await sessionsService.generateOpening(params.sessionId, body, reqAbort.signal);
+      sendJson(res, 201, { ...result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
+  });
+
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/turns\/regenerate$/, async (_req, res, { requestId, params }) => {
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await sessionsService.regenerateLastTurn(params.sessionId, reqAbort.signal);
+      sendJson(res, 201, { ...result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
+  });
+
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/turns$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await sessionsService.submitTurn(params.sessionId, body, reqAbort.signal);
+      sendJson(res, result.deduplicated ? 200 : 201, { ...result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
+  });
+
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/summarize$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await sessionsService.summarize(params.sessionId, {
+        keepRecentTurns: body.keepRecentTurns,
+        signal: reqAbort.signal
+      });
+      sendJson(res, result.skipped ? 200 : 201, { ...result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
+  });
+
+  router.delete(/^\/api\/sessions\/(?<sessionId>[^/]+)$/, async (_req, res, { requestId, params, query }) => {
+    const confirmed = query.get('confirm') === 'true';
+    const result = await sessionsService.delete(params.sessionId, { confirmed });
+    sendJson(res, 200, { ...result, requestId });
   });
 
   // M4 — Credential Vault routes (never return plaintext keys or ciphertext)
@@ -777,6 +870,8 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     narrativeService,
     charactersStore,
     charactersService,
+    sessionsStore,
+    sessionsService,
     vaultService,
     providerConfigStore,
     providerOrchestrator,

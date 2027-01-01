@@ -565,9 +565,38 @@ export class ProviderOrchestrator {
     }
   }
 
-  async generate(request) {
+  /**
+   * Task-neutral structured execution engine (M5.0).
+   * Reuses the active provider (or caller-specified providerId), credential pools,
+   * round-robin rotation, cooldowns, optional-key local execution, timeouts,
+   * concurrency permits, and AbortSignal propagation.
+   *
+   * @param {{
+   *   requestId: string,
+   *   task?: string,
+   *   providerId?: string,
+   *   prompt: { system: string, user: string, promptVersion?: string, contextManifestHash?: string, warnings?: string[] },
+   *   parseOutput?: (rawText: string, rawRes: any) => { output: any, warnings?: string[] },
+   *   temperature?: number,
+   *   maxOutputTokens?: number,
+   *   signal?: AbortSignal | null
+   * }} options
+   */
+  async executeStructured(options) {
+    const {
+      requestId,
+      task = 'generic_structured',
+      prompt,
+      parseOutput = (rawText) => ({ output: rawText, warnings: [] }),
+      signal = null
+    } = options || {};
+
+    if (!prompt || typeof prompt.system !== 'string' || typeof prompt.user !== 'string') {
+      throw makeProviderError(400, 'INVALID_INPUT', 'Structured execution requires prompt.system and prompt.user strings.');
+    }
+
     const cfg = this.configStore.getSnapshot();
-    const providerId = cfg.activeProviderId;
+    const providerId = options?.providerId || cfg.activeProviderId;
     const adapter = getProviderAdapter(providerId, this.customAdapters);
     const pcfg = cfg.providers[providerId];
     const isOptionalKey = Boolean(adapter.apiKeyOptional);
@@ -585,6 +614,13 @@ export class ProviderOrchestrator {
       throw makeProviderError(400, 'MODEL_UNSUPPORTED', `No model configured for provider "${providerId}".`);
     }
 
+    const temperature = typeof options?.temperature === 'number' && Number.isFinite(options.temperature)
+      ? Math.min(1.5, Math.max(0, options.temperature))
+      : pcfg.temperature;
+    const maxOutputTokens = Number.isInteger(options?.maxOutputTokens)
+      ? Math.min(4096, Math.max(128, options.maxOutputTokens))
+      : pcfg.maxOutputTokens;
+
     const candidates = await this.withSelectionLock(async () => {
       const list = this.getOrderedPoolCandidates(providerId);
       if (pcfg.selectionMode === 'auto' && list.length > 0) {
@@ -597,7 +633,6 @@ export class ProviderOrchestrator {
       throw makeProviderError(429, 'NO_ELIGIBLE_CREDENTIAL', `No eligible credential available for provider "${providerId}".`);
     }
 
-    const prompt = buildIntegrationPrompt(request);
     const release = this.acquirePermit(providerId);
     const totalController = new AbortController();
     const totalTimer = setTimeout(() => totalController.abort(new Error('total_deadline')), this.totalDeadlineMs);
@@ -607,8 +642,22 @@ export class ProviderOrchestrator {
     let lastErr = null;
     let attemptsMade = 0;
 
+    const buildMeta = (rawRes, credentialId, parsedWarnings) => ({
+      task,
+      providerId,
+      credentialId,
+      modelId: rawRes.modelId,
+      promptVersion: prompt.promptVersion || null,
+      contextManifestHash: prompt.contextManifestHash || null,
+      finishReason: rawRes.finishReason,
+      usage: rawRes.usage,
+      latencyMs: rawRes.latencyMs,
+      warnings: [...(Array.isArray(prompt.warnings) ? prompt.warnings : []), ...(Array.isArray(parsedWarnings) ? parsedWarnings : [])],
+      generatedAt: rawRes.generatedAt
+    });
+
     try {
-      const baseSignal = combineSignals([request.signal, this.shutdownSignal, totalController.signal]);
+      const baseSignal = combineSignals([signal, this.shutdownSignal, totalController.signal]);
 
       // Optional-key local execution when vault is locked or no credentials stored
       if (isOptionalKey && candidates.length === 0) {
@@ -619,42 +668,30 @@ export class ProviderOrchestrator {
         try {
           const attemptSignal = combineSignals([baseSignal, attemptController.signal]);
           const rawRes = await adapter.generate({
-            requestId: request.requestId,
+            requestId,
             modelId: pcfg.modelId,
             prompt,
-            temperature: pcfg.temperature,
-            maxOutputTokens: pcfg.maxOutputTokens,
+            temperature,
+            maxOutputTokens,
             apiKey: null,
             signal: attemptSignal,
             runtimeConfig: pcfg
           });
-          const parsed = parseStructuredJsonOutput(rawRes.rawText);
+          const parsed = parseOutput(rawRes.rawText, rawRes);
           this.logger?.info('Local provider generation succeeded', {
-            requestId: request.requestId,
+            requestId,
+            task,
             providerId,
             modelId: rawRes.modelId,
             latencyMs: Date.now() - startedAt,
             usage: rawRes.usage
           });
           return {
-            requestId: request.requestId,
+            requestId,
             status: 'ok',
-            output: {
-              ...parsed.output,
-              characterId: request.character.id
-            },
-            meta: {
-              providerId,
-              credentialId: null,
-              modelId: rawRes.modelId,
-              promptVersion: prompt.promptVersion,
-              contextManifestHash: prompt.contextManifestHash,
-              finishReason: rawRes.finishReason,
-              usage: rawRes.usage,
-              latencyMs: rawRes.latencyMs,
-              warnings: [...prompt.warnings, ...parsed.warnings],
-              generatedAt: rawRes.generatedAt
-            }
+            output: parsed.output,
+            rawText: rawRes.rawText,
+            meta: buildMeta(rawRes, null, parsed.warnings)
           };
         } catch (error) {
           if (baseSignal?.aborted || error?.code === 'REQUEST_CANCELLED') {
@@ -687,23 +724,24 @@ export class ProviderOrchestrator {
             }
             const attemptSignal = combineSignals([baseSignal, vaultSignal, attemptController.signal]);
             const rawRes = await adapter.generate({
-              requestId: request.requestId,
+              requestId,
               modelId: pcfg.modelId,
               prompt,
-              temperature: pcfg.temperature,
-              maxOutputTokens: pcfg.maxOutputTokens,
+              temperature,
+              maxOutputTokens,
               apiKey: cred.apiKey,
               signal: attemptSignal,
               runtimeConfig: pcfg
             });
-            const parsed = parseStructuredJsonOutput(rawRes.rawText);
+            const parsed = parseOutput(rawRes.rawText, rawRes);
             return { rawRes, parsed };
           });
 
           await this.recordSuccess(candidate.id);
           this.vaultService.touchActivity();
           this.logger?.info('Provider generation succeeded', {
-            requestId: request.requestId,
+            requestId,
+            task,
             providerId,
             credentialId: candidate.id,
             modelId: result.rawRes.modelId,
@@ -713,24 +751,11 @@ export class ProviderOrchestrator {
           });
 
           return {
-            requestId: request.requestId,
+            requestId,
             status: 'ok',
-            output: {
-              ...result.parsed.output,
-              characterId: request.character.id
-            },
-            meta: {
-              providerId,
-              credentialId: candidate.id,
-              modelId: result.rawRes.modelId,
-              promptVersion: prompt.promptVersion,
-              contextManifestHash: prompt.contextManifestHash,
-              finishReason: result.rawRes.finishReason,
-              usage: result.rawRes.usage,
-              latencyMs: result.rawRes.latencyMs,
-              warnings: [...prompt.warnings, ...result.parsed.warnings],
-              generatedAt: result.rawRes.generatedAt
-            }
+            output: result.parsed.output,
+            rawText: result.rawRes.rawText,
+            meta: buildMeta(result.rawRes, candidate.id, result.parsed.warnings)
           };
         } catch (error) {
           lastErr = error;
@@ -763,7 +788,8 @@ export class ProviderOrchestrator {
       throw lastErr || makeProviderError(503, 'PROVIDER_UNAVAILABLE', 'Provider request failed.');
     } catch (error) {
       this.logger?.warn('Provider generation failed', {
-        requestId: request.requestId,
+        requestId,
+        task,
         providerId,
         modelId: pcfg.modelId,
         latencyMs: Date.now() - startedAt,
@@ -775,5 +801,39 @@ export class ProviderOrchestrator {
       clearTimeout(totalTimer);
       release();
     }
+  }
+
+  /**
+   * M3 Character Integration convenience wrapper around executeStructured().
+   */
+  async generate(request) {
+    const prompt = buildIntegrationPrompt(request);
+    const res = await this.executeStructured({
+      requestId: request.requestId,
+      task: request.task || 'character_integration_draft',
+      prompt,
+      parseOutput: (rawText) => parseStructuredJsonOutput(rawText),
+      signal: request.signal
+    });
+    return {
+      requestId: res.requestId,
+      status: 'ok',
+      output: {
+        ...res.output,
+        characterId: request.character.id
+      },
+      meta: {
+        providerId: res.meta.providerId,
+        credentialId: res.meta.credentialId,
+        modelId: res.meta.modelId,
+        promptVersion: res.meta.promptVersion,
+        contextManifestHash: res.meta.contextManifestHash,
+        finishReason: res.meta.finishReason,
+        usage: res.meta.usage,
+        latencyMs: res.meta.latencyMs,
+        warnings: res.meta.warnings,
+        generatedAt: res.meta.generatedAt
+      }
+    };
   }
 }

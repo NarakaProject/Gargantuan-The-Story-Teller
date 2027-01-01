@@ -225,9 +225,8 @@ describe('server HTTP integration (M1)', () => {
     assert.equal(oversized.json.error.code, 'PAYLOAD_TOO_LARGE');
   });
 
-  it('returns explicit 501 NOT_IMPLEMENTED for planned M5-M7 APIs', async () => {
+  it('returns explicit 501 NOT_IMPLEMENTED for planned M7 APIs', async () => {
     for (const [apiPath, expectedMilestone] of [
-      ['/api/sessions', 'M5'],
       ['/api/exports', 'M7']
     ]) {
       const res = await rawRequest({ port, path: apiPath });

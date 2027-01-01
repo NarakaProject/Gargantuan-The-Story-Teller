@@ -8,11 +8,15 @@
   - Single-owner `activeCredentialId` in `providers.json` (**F2**); single-flight vault mutex; coalesced `lock()` with in-flight lease draining and session abort (**F6**); generic `401 VAULT_UNLOCK_FAILED` (no secret vs wrap-tag oracle); failed-unlock exponential backoff; idle auto-lock (default `15 min`, ignoring passive `GET /status`).
   - Encrypted rolling backup (`vault.enc.bak`), never plaintext, never exported.
   - `security/redactor.js` scrubs vault keys, auth headers, token patterns, and ref-counted active decrypted API keys; suffix-only masking (`****...ab12`).
-- **Provider Request Security (M4):**
-  - Closed static registry (`groq`, `gemini` only — no arbitrary URLs or dynamic imports).
-  - Fixed official HTTPS endpoints, `redirect: "error"`, header-only auth (`Authorization: Bearer` / `x-goog-api-key`, never query strings).
-  - Streamed decompressed `256 KiB` response cap, fatal UTF-8 decode, no raw upstream error bodies leaked.
-  - Prompt trust boundary separates system instructions from `UNTRUSTED_NARRATIVE_DATA` (`24 KiB` cap). Zero tools/autonomous execution.
+- **Provider Request Security (M4–M4.2.1):**
+  - Closed static registry of **9** providers (`groq`, `gemini`, `openai`, `openrouter`, `anthropic`, `openai_compatible`, `anthropic_compatible`, `ollama`, `local_openai_compatible` — no dynamic imports).
+  - Official providers use fixed HTTPS origins; custom public endpoints require HTTPS with DNS resolution validation and request-scoped socket pinning (`providers/safe-http.js`, `agent: false`, TLS SNI + `rejectUnauthorized: true`, blocking loopback/LAN/metadata/WHATWG IPv4-mapped IPv6); local providers permit loopback HTTP and gate private LAN behind explicit `allowLan: true` while always blocking metadata and public HTTP.
+  - `redirect: "error"`, header-only auth (never query strings), streamed decompressed `256 KiB` response cap, fatal UTF-8 decode, no raw upstream error bodies leaked.
+  - Prompt trust boundary separates system instructions from `UNTRUSTED_NARRATIVE_DATA` / `UNTRUSTED_SESSION_HISTORY`. Zero tools or autonomous execution.
+- **Story Session Isolation (M5):**
+  - Immutable frozen baseline (`session.json`) separated from mutable `metadata.json`, authoritative `state.json`, and checksummed append-only `turns.jsonl` / `summaries.jsonl`.
+  - Generated narrative content and learned character knowledge never overwrite source Narrative Packs or approved character definitions.
+  - Proposed state deltas are strictly validated and filtered (`validateAndApplyStateDelta()`); forbidden prototype keys are rejected; malformed prose falls back safely without mutating state.
 - **Authoritative State Ownership (M3/M4):**
   - Server owns `chainId`, `parentIntegrationId`, `revision`, `origin`, `epistemicStatus`, `state`, and `canonSnapshotHash`.
   - Model outputs remain `pending_review` / `unresolved` proposals requiring explicit approval.
@@ -26,4 +30,4 @@
 - **Node.js `openat(dirfd)` gap:** Same-user parent-directory TOCTOU remains a documented limitation.
 - **Single-process scope:** Locks, leases, and unlocked vault state apply to one server process per `DATA_DIR`.
 - **Upstream billing on abort:** Aborting an in-flight HTTP call prevents commit locally but the provider may still bill already-generated tokens.
-- **Not yet implemented:** M5–M7 (interactive gameplay turns, long-session memory, exports/previewer).
+- **Not yet implemented:** M7 (portable export/re-import, backup recovery, and Response Previewer).

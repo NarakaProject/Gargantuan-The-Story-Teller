@@ -917,3 +917,134 @@ select.text-input {
   color: var(--ink-muted);
   line-height: 1.35;
 }
+
+/* M5.3 — Reading-First Interactive Gameplay Canvas */
+
+.gameplay-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gameplay-topbar {
+  padding: var(--space-3) var(--space-4);
+}
+
+.turn-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.turn-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4) var(--space-5);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.turn-mode-opening {
+  border-left-color: var(--brass);
+}
+
+.turn-mode-say {
+  border-left-color: var(--accent);
+}
+
+.turn-mode-do {
+  border-left-color: var(--status-ok);
+}
+
+.turn-mode-event {
+  border-left-color: var(--brass);
+}
+
+.turn-mode-freeform {
+  border-left-color: var(--ink-muted);
+}
+
+.turn-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.turn-mode-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+.turn-player-input {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--ink-secondary);
+  font-size: 0.92rem;
+  font-style: italic;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-narration {
+  font-family: var(--font-serif);
+  font-size: 1.03rem;
+  line-height: 1.72;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 72ch;
+}
+
+.turn-dialogue-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) 0 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.turn-dialogue-item {
+  font-family: var(--font-serif);
+  font-size: 0.98rem;
+  line-height: 1.55;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.composer-box {
+  position: relative;
+}
+
+.state-drawer {
+  background: var(--bg);
+  border-color: var(--border-strong);
+}
+
+@media (max-width: 640px) {
+  .turn-card {
+    padding: var(--space-3) var(--space-4);
+  }
+  .turn-narration {
+    font-size: 0.98rem;
+    line-height: 1.65;
+  }
+}

@@ -2,9 +2,9 @@
 
 A local-first, narrative-agnostic AI interactive storytelling platform built on **Node.js** with **zero runtime dependencies**.
 
-> **Current Status:** **M1** (`d79c654`), **M2** (`3c37c83`), **M2 v3.1** (`9b36051`, `b52db00`), **M3** (`29ed310`), **M4** (`2f2206d`), **M4.1** (`a4c4c36`), **M4.2** (`cc7b67a`), and **M4.2.1** (`c6cfa1a` / public `a482ae6`) are implemented and verified. M5 read-only architecture audit and roadmap are ready for review.  
+> **Current Status:** **M1** (Foundation), **M2/v3.1** (Narrative Packs & Multi-Doc Import), **M3** (Character Integration), **M4–M4.2.1** (Encrypted Vault, 9 Providers, Key Pools, Local Ollama/OpenAI-Compatible, DNS-Pinned Fetch), and **M5.0–M5.4** (Story Sessions, `SAY`/`DO`/`EVENT`/`FREEFORM` Turn Pipeline, Reading-First Gameplay UI, Continuity Summarization & Resume) are implemented and verified (**115/115** automated tests + live Chrome verification).  
 > **Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller  
-> Interactive Gameplay (M5), Long-Session Memory (M6), and Export/Previewer (M7) remain planned / unimplemented.
+> Export/Backup/Response Previewer (**M7**) and advanced post-M5 features remain planned / unimplemented.
 
 ## Requirements & Startup
 
@@ -67,6 +67,7 @@ On first run only, one small generic sample pack (**The Lantern Quay**) is seede
 - [M4.1_REPORT.md](./docs/M4.1_REPORT.md) — BYOK completion, batch import & multi-key pools
 - [M4.2_REPORT.md](./docs/M4.2_REPORT.md) — Custom Anthropic, local providers & searchable model discovery
 - [M4.2.1_REPORT.md](./docs/M4.2.1_REPORT.md) — DNS rebinding protection & Anthropic connectivity semantics
+- [M5_REPORT.md](./docs/M5_REPORT.md) — Full M5.0–M5.4 narrative runtime, UI & verification report
 
 ### M5 Planning & Read-Only Audit
 - [M5_ARCHITECTURE_AUDIT.md](./docs/M5_ARCHITECTURE_AUDIT.md) — End-to-end architecture audit & bottlenecks

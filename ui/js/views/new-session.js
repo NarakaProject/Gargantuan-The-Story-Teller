@@ -8,7 +8,7 @@ import { getLanguage, t } from '../i18n.js';
  * All imported/user narrative content is rendered strictly via textContent.
  */
 
-export function createNewSessionController({ showToast }) {
+export function createNewSessionController({ showToast, onOpenSession }) {
   const localState = {
     loading: false,
     loaded: false,
@@ -831,12 +831,36 @@ export function createNewSessionController({ showToast }) {
             localState.drafts.length > 0
               ? el(
                   'ul',
-                  { className: 'feature-list' },
+                  { className: 'pack-list' },
                   localState.drafts.map((d) =>
-                    el('li', {
-                      className: 'mono',
-                      text: `${d.draftId} · ${d.characterDisplayName} · ${d.status} · hash:${d.canonSnapshotHash.slice(0, 12)}`
-                    })
+                    el('li', { className: 'sub-card' }, [
+                      el('span', {
+                        className: 'mono',
+                        text: `${d.draftId} · ${d.characterDisplayName} · ${d.status} · hash:${d.canonSnapshotHash.slice(0, 12)}`
+                      }),
+                      el('div', { className: 'button-row' }, [
+                        el('button', {
+                          type: 'button',
+                          className: 'btn btn-primary',
+                          text: t('newSession.startStoryBtn'),
+                          onClick: async () => {
+                            try {
+                              const res = await api.createSession({
+                                packId: localState.activePack.id,
+                                draftId: d.draftId
+                              });
+                              showToast(t('newSession.storyCreatedToast'));
+                              if (typeof onOpenSession === 'function') {
+                                onOpenSession(res.session.sessionId);
+                              }
+                            } catch (err) {
+                              localState.error = err.message || t('newSession.loadError');
+                              renderCurrent();
+                            }
+                          }
+                        })
+                      ])
+                    ])
                   )
                 )
               : null

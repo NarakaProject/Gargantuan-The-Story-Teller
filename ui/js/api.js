@@ -146,5 +146,22 @@ export const api = {
     request('POST', `/api/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credId)}/test`, payload),
   listProviderModels: (providerId, { refresh = false } = {}) =>
     request('GET', `/api/providers/${encodeURIComponent(providerId)}/models${refresh ? '?refresh=true' : ''}`),
-  testProvider: (providerId, payload = {}) => request('POST', `/api/providers/${encodeURIComponent(providerId)}/test`, payload)
+  testProvider: (providerId, payload = {}) => request('POST', `/api/providers/${encodeURIComponent(providerId)}/test`, payload),
+  // M5 — Story Sessions, Turns & Continuity Summaries
+  listSessions: () => request('GET', '/api/sessions'),
+  createSession: (payload) => request('POST', '/api/sessions', payload),
+  getSession: (sessionId, { offset = 0, limit = 200 } = {}) =>
+    request('GET', `/api/sessions/${encodeURIComponent(sessionId)}${buildDocQuery({ offset, limit })}`),
+  updateSession: (sessionId, patch) =>
+    request('PATCH', `/api/sessions/${encodeURIComponent(sessionId)}`, patch),
+  deleteSession: (sessionId) =>
+    request('DELETE', `/api/sessions/${encodeURIComponent(sessionId)}?confirm=true`),
+  generateSessionOpening: (sessionId, payload = {}, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/opening`, payload, options),
+  submitSessionTurn: (sessionId, payload, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, payload, options),
+  regenerateLastTurn: (sessionId, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns/regenerate`, {}, options),
+  summarizeSession: (sessionId, payload = {}, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/summarize`, payload, options)
 };

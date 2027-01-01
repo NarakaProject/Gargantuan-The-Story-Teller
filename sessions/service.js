@@ -1,0 +1,795 @@
+import crypto from 'node:crypto';
+import { getDocumentExcerpts, getNarrativeContext } from '../narratives/context-provider.js';
+import { buildNarrativePrompt } from './prompt-builder.js';
+import { SUMMARY_PROMPT_VERSION, buildSummaryPrompt, parseSummaryOutput } from './summarizer.js';
+import {
+  DEFAULT_AUTO_SUMMARIZE_INTERVAL,
+  DEFAULT_PROMPT_BUDGET_BYTES,
+  INPUT_MODES,
+  SESSION_STATUSES,
+  SUMMARY_SCHEMA_VERSION,
+  TURN_SCHEMA_VERSION,
+  buildFrozenBaseline,
+  buildInitialMetadata,
+  buildInitialStoryState,
+  clampPromptBudget,
+  cleanStoryText,
+  validateAndApplyStateDelta
+} from './schema.js';
+import { parseNarrativeTurnOutput } from './turn-parser.js';
+
+function makeError(statusCode, code, message, extra = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+/**
+ * Story Session Engine Service (M5.1 foundation; M5.2 turn pipeline & M5.4 summarization
+ * attach cleanly onto this service).
+ */
+export class SessionsService {
+  /**
+   * @param {import('../narratives/service.js').NarrativeService} narrativeService
+   * @param {import('../characters/service.js').CharactersService} charactersService
+   * @param {import('../storage/sessions-store.js').SessionsStore} sessionsStore
+   * @param {{ providerOrchestrator?: any, logger?: any }} [options]
+   */
+  constructor(narrativeService, charactersService, sessionsStore, options = {}) {
+    this.narrativeService = narrativeService;
+    this.charactersService = charactersService;
+    this.sessionsStore = sessionsStore;
+    this.providerOrchestrator = options.providerOrchestrator || null;
+    this.logger = options.logger || null;
+  }
+
+  async list() {
+    return this.sessionsStore.listSessions();
+  }
+
+  /**
+   * Create a persistent session with a self-contained frozen baseline snapshot.
+   * Accepts either `{ packId, draftId }` OR `{ packId, characterId, approvedIntegrationId?, confirmLegacyBaseline? }`.
+   */
+  async create(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw makeError(400, 'INVALID_INPUT', 'Session payload must be a JSON object.');
+    }
+
+    let packId = typeof input.packId === 'string' ? input.packId.trim() : '';
+    let characterId = typeof input.characterId === 'string' ? input.characterId.trim() : '';
+    let approvedIntegrationId = typeof input.approvedIntegrationId === 'string' && input.approvedIntegrationId.trim()
+      ? input.approvedIntegrationId.trim()
+      : null;
+    let draftId = typeof input.draftId === 'string' && input.draftId.trim() ? input.draftId.trim() : null;
+    let language = input.language === 'id' ? 'id' : (input.language === 'en' ? 'en' : null);
+    let openingAnchor = typeof input.openingAnchor === 'string' ? input.openingAnchor.trim() : null;
+    let confirmLegacyBaseline = input.confirmLegacyBaseline === true;
+
+    if (!packId) {
+      throw makeError(400, 'MISSING_PACK_ID', 'packId is required to create a session.');
+    }
+
+    // Resolve draft if draftId provided
+    if (draftId) {
+      const draftsFile = await this.charactersService.charactersStore.readDraftsFile(packId);
+      const draft = draftsFile.drafts.find((d) => d.draftId === draftId);
+      if (!draft) {
+        throw makeError(404, 'DRAFT_NOT_FOUND', `Session draft "${draftId}" was not found in pack "${packId}".`);
+      }
+      characterId = draft.characterId;
+      approvedIntegrationId = draft.approvedIntegrationId || null;
+      language = language || draft.language || 'en';
+      openingAnchor = openingAnchor || draft.openingAnchor || null;
+      if (!approvedIntegrationId) confirmLegacyBaseline = true;
+    }
+
+    if (!characterId) {
+      throw makeError(400, 'MISSING_CHARACTER_ID', 'characterId (or valid draftId) is required.');
+    }
+
+    const { pack, selected } = await this.charactersService.getCharacterOrThrow(packId, characterId);
+    const canonContext = await getNarrativeContext(this.narrativeService, { packId });
+    const intgFile = await this.charactersService.charactersStore.readIntegrationsFile(packId);
+
+    let approvedIntegration = null;
+    if (approvedIntegrationId) {
+      approvedIntegration = intgFile.integrations.find(
+        (i) => i.id === approvedIntegrationId && i.characterId === selected.character.id && i.state === 'approved'
+      );
+      if (!approvedIntegration) {
+        throw makeError(409, 'INTEGRATION_NOT_APPROVED', 'Only approved character integrations may enter a session baseline.');
+      }
+    } else {
+      // Allow unapproved fallback ONLY when explicitly confirmed for a legacy character
+      const confirmedLegacy = selected.candidateType === 'legacy_character' && confirmLegacyBaseline;
+      if (!confirmedLegacy) {
+        throw makeError(
+          409,
+          'APPROVAL_REQUIRED',
+          'An approved character integration (or explicit confirmLegacyBaseline for legacy characters) is required.'
+        );
+      }
+    }
+
+    const excerptKeywords = [
+      selected.character.identity.displayName,
+      ...(canonContext.locations || []).map((l) => l.name),
+      ...(canonContext.characters || []).map((c) => c.name),
+      openingAnchor || ''
+    ].filter(Boolean);
+
+    const frozenExcerpts = await getDocumentExcerpts(this.narrativeService.store, packId, {
+      query: [
+        canonContext.opening?.scenario || '',
+        canonContext.opening?.startingContext || '',
+        approvedIntegration?.output?.initialSituation || ''
+      ].join(' '),
+      keywords: excerptKeywords,
+      maxBytes: 12 * 1024,
+      maxExcerpts: 6
+    });
+
+    const providerHint = this.providerOrchestrator?.configStore
+      ? (() => {
+          const snap = this.providerOrchestrator.configStore.getSnapshot();
+          const pid = snap.activeProviderId;
+          return { providerId: pid, modelId: snap.providers[pid]?.modelId || '' };
+        })()
+      : null;
+
+    const sessionId = `sess_${crypto.randomUUID().slice(0, 12)}`;
+    const baseline = buildFrozenBaseline({
+      sessionId,
+      pack,
+      canonContext,
+      selectedCharacter: selected.character,
+      approvedIntegration,
+      frozenExcerpts,
+      draftId,
+      language: language || 'en',
+      openingAnchor,
+      promptBudgetBytes: clampPromptBudget(input.promptBudgetBytes ?? DEFAULT_PROMPT_BUDGET_BYTES),
+      providerHint
+    });
+
+    const metadata = buildInitialMetadata({
+      sessionId,
+      title: input.title,
+      baseline,
+      autoSummarize: input.autoSummarize === true,
+      autoSummarizeInterval: input.autoSummarizeInterval ?? DEFAULT_AUTO_SUMMARIZE_INTERVAL
+    });
+    const initialState = buildInitialStoryState(baseline);
+
+    await this.sessionsStore.createSessionFiles({ sessionId, baseline, metadata, initialState });
+    return { session: baseline, metadata, state: initialState, turns: [], summaries: [] };
+  }
+
+  async get(sessionId, { offset = 0, limit = 100 } = {}) {
+    const loaded = await this.sessionsStore.withSessionLock(sessionId, () =>
+      this.sessionsStore.loadAndReconcile(sessionId)
+    );
+    if (!loaded.found) {
+      throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+    }
+    if (!loaded.valid) {
+      throw makeError(422, 'CORRUPT_SESSION', loaded.error || `Session "${sessionId}" is unreadable.`);
+    }
+    const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+    const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= 200 ? limit : 100;
+    const page = loaded.activeTurns.slice(safeOffset, safeOffset + safeLimit);
+    return {
+      session: loaded.baseline,
+      metadata: loaded.metadata,
+      state: loaded.state,
+      turns: page,
+      totalTurns: loaded.activeTurns.length,
+      summaries: loaded.summaries,
+      recovered: loaded.recovered,
+      warnings: loaded.warnings
+    };
+  }
+
+  async update(sessionId, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw makeError(400, 'INVALID_INPUT', 'Session update payload must be a JSON object.');
+    }
+    return this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+
+      const nextMeta = { ...loaded.metadata };
+      let metaChanged = false;
+      if (patch.title !== undefined) {
+        const cleanTitle = cleanStoryText(patch.title, 120);
+        if (!cleanTitle) throw makeError(400, 'INVALID_INPUT', 'Session title cannot be empty.');
+        nextMeta.title = cleanTitle;
+        metaChanged = true;
+      }
+      if (patch.status !== undefined) {
+        if (!SESSION_STATUSES.has(patch.status)) {
+          throw makeError(400, 'INVALID_INPUT', 'status must be "active", "paused", or "archived".');
+        }
+        nextMeta.status = patch.status;
+        metaChanged = true;
+      }
+      if (patch.autoSummarize !== undefined) {
+        if (typeof patch.autoSummarize !== 'boolean') {
+          throw makeError(400, 'INVALID_INPUT', 'autoSummarize must be a boolean.');
+        }
+        nextMeta.autoSummarize = patch.autoSummarize;
+        metaChanged = true;
+      }
+      if (patch.autoSummarizeInterval !== undefined) {
+        if (!Number.isInteger(patch.autoSummarizeInterval) || patch.autoSummarizeInterval < 4 || patch.autoSummarizeInterval > 50) {
+          throw makeError(400, 'INVALID_INPUT', 'autoSummarizeInterval must be an integer between 4 and 50.');
+        }
+        nextMeta.autoSummarizeInterval = patch.autoSummarizeInterval;
+        metaChanged = true;
+      }
+
+      let nextState = loaded.state;
+      let appliedWarnings = [];
+      if (patch.stateCorrection && typeof patch.stateCorrection === 'object') {
+        const res = validateAndApplyStateDelta(loaded.state, patch.stateCorrection, {
+          seq: loaded.lastSeq,
+          source: 'manual_correction',
+          reason: typeof patch.correctionReason === 'string' ? patch.correctionReason : 'Manual edit by player.'
+        });
+        nextState = await this.sessionsStore.writeState(sessionId, res.nextState);
+        appliedWarnings = res.warnings;
+      }
+
+      const savedMeta = metaChanged ? await this.sessionsStore.writeMetadata(sessionId, nextMeta) : loaded.metadata;
+      return { metadata: savedMeta, state: nextState, warnings: appliedWarnings };
+    });
+  }
+
+  async delete(sessionId, { confirmed = false } = {}) {
+    if (!confirmed) {
+      throw makeError(400, 'CONFIRMATION_REQUIRED', 'Explicit confirmation (confirm=true) is required.');
+    }
+    return this.sessionsStore.withSessionLock(sessionId, async () => {
+      const removed = await this.sessionsStore.deleteSession(sessionId);
+      if (!removed) {
+        throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      }
+      return { deleted: true, sessionId };
+    });
+  }
+
+  /**
+   * Resolve combined excerpts: start with live sidecar matches if original pack still exists,
+   * otherwise fall back deterministically to the session's immutable frozenExcerpts.
+   */
+  async _selectExcerptsForTurn(baseline, state, playerInput) {
+    const keywords = [
+      baseline.frozenCharacter.displayName,
+      state.currentLocation || '',
+      ...(state.presentCharacters || [])
+    ].filter(Boolean);
+
+    try {
+      const live = await getDocumentExcerpts(this.narrativeService.store, baseline.source.packId, {
+        query: playerInput,
+        keywords,
+        maxBytes: 10 * 1024,
+        maxExcerpts: 4
+      });
+      if (live.length > 0) return live;
+    } catch {
+      // Original pack may have been deleted or modified — frozenExcerpts keep the session reproducible!
+    }
+    return Array.isArray(baseline.frozenExcerpts) ? baseline.frozenExcerpts : [];
+  }
+
+  _requireProvider() {
+    if (!this.providerOrchestrator) {
+      throw makeError(501, 'PROVIDER_NOT_CONFIGURED', 'No provider orchestrator is configured.');
+    }
+    return this.providerOrchestrator;
+  }
+
+  /**
+   * Generate or set the session opening scene (idempotent — never runs automatically on draft creation).
+   */
+  async generateOpening(sessionId, input = {}, signal = null) {
+    const customOpening = typeof input?.customOpening === 'string' ? cleanStoryText(input.customOpening, 12000) : '';
+    const idempotencyKey = typeof input?.idempotencyKey === 'string' && input.idempotencyKey.trim()
+      ? input.idempotencyKey.trim().slice(0, 120)
+      : 'opening_default';
+
+    // Phase 1: snapshot & idempotency check
+    const phase1 = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Cannot start an opening scene in an archived session.');
+      }
+
+      const existing = loaded.activeTurns.find((t) => t.mode === 'opening' || t.idempotencyKey === idempotencyKey);
+      if (existing) {
+        return { deduplicated: true, turn: existing, state: loaded.state, metadata: loaded.metadata };
+      }
+
+      if (customOpening) {
+        const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+        const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
+          schemaVersion: TURN_SCHEMA_VERSION,
+          recordType: 'turn',
+          turnId,
+          idempotencyKey,
+          mode: 'opening',
+          resolvedMode: 'opening',
+          parseMode: 'manual',
+          playerInput: '',
+          narration: customOpening,
+          dialogue: [],
+          appliedStateDelta: { currentScene: customOpening.slice(0, 500) },
+          significantEvents: [],
+          continuityNotes: [],
+          warnings: [],
+          providerMeta: null
+        });
+        const deltaRes = validateAndApplyStateDelta(loaded.state, { currentScene: customOpening.slice(0, 500) }, {
+          seq: turnRecord.seq,
+          source: 'turn_delta'
+        });
+        deltaRes.nextState.lastSeq = turnRecord.seq;
+        deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+        const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
+        const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
+          ...loaded.metadata,
+          openingGenerated: true,
+          turnCount: nextState.turnCount,
+          lastSeq: turnRecord.seq,
+          lastTurnAt: turnRecord.ts
+        });
+        return { completed: true, deduplicated: false, turn: turnRecord, state: nextState, metadata: nextMeta };
+      }
+
+      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, loaded.state, loaded.baseline.frozenWorld.opening?.scenario || '');
+      const prompt = buildNarrativePrompt({
+        baseline: loaded.baseline,
+        state: loaded.state,
+        recentTurns: [],
+        summaries: loaded.summaries,
+        excerpts,
+        mode: 'opening',
+        playerInput: 'Begin the story with an engaging, playable opening scene.',
+        budgetBytes: loaded.baseline.config.promptBudgetBytes
+      });
+      return {
+        completed: false,
+        capturedLastSeq: loaded.lastSeq,
+        prompt
+      };
+    });
+
+    if (phase1.deduplicated || phase1.completed) {
+      return { turn: phase1.turn, state: phase1.state, metadata: phase1.metadata, deduplicated: Boolean(phase1.deduplicated) };
+    }
+
+    // Network call outside session lock
+    const orchestrator = this._requireProvider();
+    const requestId = `req_open_${crypto.randomUUID().slice(0, 12)}`;
+    const gen = await orchestrator.executeStructured({
+      requestId,
+      task: 'narrative_opening',
+      prompt: phase1.prompt,
+      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+      signal
+    });
+
+    // Phase 2: commit atomically under lock
+    return this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      const existing = loaded.activeTurns.find((t) => t.mode === 'opening' || t.idempotencyKey === idempotencyKey);
+      if (existing) {
+        return { turn: existing, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
+      }
+
+      const deltaRes = validateAndApplyStateDelta(loaded.state, gen.output.proposedStateDelta, {
+        seq: loaded.lastSeq + 1,
+        source: 'turn_delta'
+      });
+      const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
+        schemaVersion: TURN_SCHEMA_VERSION,
+        recordType: 'turn',
+        turnId,
+        idempotencyKey,
+        mode: 'opening',
+        resolvedMode: 'opening',
+        parseMode: gen.output.parseMode,
+        playerInput: '',
+        narration: gen.output.narration,
+        dialogue: gen.output.dialogue,
+        appliedStateDelta: deltaRes.appliedDelta,
+        significantEvents: gen.output.significantEvents,
+        continuityNotes: gen.output.continuityNotes,
+        warnings: [...(gen.meta?.warnings || []), ...deltaRes.warnings],
+        providerMeta: {
+          providerId: gen.meta.providerId,
+          modelId: gen.meta.modelId,
+          usage: gen.meta.usage,
+          latencyMs: gen.meta.latencyMs,
+          diagnostics: phase1.prompt.diagnostics
+        }
+      });
+
+      deltaRes.nextState.lastSeq = turnRecord.seq;
+      deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+      const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
+      const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
+        ...loaded.metadata,
+        openingGenerated: true,
+        turnCount: nextState.turnCount,
+        lastSeq: turnRecord.seq,
+        lastTurnAt: turnRecord.ts
+      });
+
+      return { turn: turnRecord, state: nextState, metadata: nextMeta, deduplicated: false };
+    });
+  }
+
+  /**
+   * Execute a player narrative turn (`say`, `do`, `event`, or `freeform`) with two-phase
+   * locking, idempotency deduplication, optimistic sequence checking, and zero mutation on failure.
+   */
+  async submitTurn(sessionId, input, signal = null) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw makeError(400, 'INVALID_INPUT', 'Turn payload must be a JSON object.');
+    }
+    const mode = String(input.mode || 'do').toLowerCase();
+    if (!INPUT_MODES.has(mode) || mode === 'opening') {
+      throw makeError(400, 'INVALID_MODE', 'mode must be "say", "do", "event", or "freeform".');
+    }
+    const playerInput = cleanStoryText(input.input || '', 4000);
+    if (!playerInput) {
+      throw makeError(400, 'MISSING_PLAYER_INPUT', 'Player input cannot be empty.');
+    }
+    const idempotencyKey = typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
+      ? input.idempotencyKey.trim().slice(0, 120)
+      : `turn_${crypto.randomUUID()}`;
+    const expectedLastSeq = Number.isInteger(input.expectedLastSeq) ? input.expectedLastSeq : null;
+
+    // Phase 1: validate, deduplicate, build prompt, release lock before network I/O
+    const phase1 = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+
+      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey);
+      if (dup) {
+        return { deduplicated: true, turn: dup, state: loaded.state, metadata: loaded.metadata };
+      }
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Archived sessions are read-only. Re-open the session to continue.');
+      }
+      if (expectedLastSeq !== null && loaded.lastSeq !== expectedLastSeq) {
+        throw makeError(
+          409,
+          'SEQUENCE_CONFLICT',
+          `Session advanced from seq ${expectedLastSeq} to ${loaded.lastSeq}. Refresh before submitting.`
+        );
+      }
+
+      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, loaded.state, playerInput);
+      const latestSummary = loaded.summaries.length > 0 ? loaded.summaries[loaded.summaries.length - 1] : null;
+      const turnsForPrompt = latestSummary
+        ? loaded.activeTurns.filter((t) => t.seq > (latestSummary.coveredSeqRange?.endSeq || 0) - 2)
+        : loaded.activeTurns;
+
+      const prompt = buildNarrativePrompt({
+        baseline: loaded.baseline,
+        state: loaded.state,
+        recentTurns: turnsForPrompt,
+        summaries: loaded.summaries,
+        excerpts,
+        mode,
+        playerInput,
+        budgetBytes: loaded.baseline.config.promptBudgetBytes
+      });
+
+      return {
+        deduplicated: false,
+        capturedLastSeq: loaded.lastSeq,
+        prompt
+      };
+    });
+
+    if (phase1.deduplicated) {
+      return { turn: phase1.turn, state: phase1.state, metadata: phase1.metadata, deduplicated: true };
+    }
+
+    // Network call strictly OUTSIDE session lock
+    const orchestrator = this._requireProvider();
+    const requestId = `req_turn_${crypto.randomUUID().slice(0, 12)}`;
+    const gen = await orchestrator.executeStructured({
+      requestId,
+      task: `narrative_turn_${mode}`,
+      prompt: phase1.prompt,
+      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+      signal
+    });
+
+    // Phase 2: re-verify sequence, validate delta, append turn, commit state atomically
+    const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey);
+      if (dup) {
+        return { turn: dup, state: loaded.state, metadata: loaded.metadata, deduplicated: true };
+      }
+      if (loaded.lastSeq !== phase1.capturedLastSeq) {
+        throw makeError(409, 'SEQUENCE_CONFLICT', 'Session changed while generating this turn. Retry with current state.');
+      }
+
+      const deltaRes = validateAndApplyStateDelta(loaded.state, gen.output.proposedStateDelta, {
+        seq: loaded.lastSeq + 1,
+        source: 'turn_delta'
+      });
+
+      const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
+        schemaVersion: TURN_SCHEMA_VERSION,
+        recordType: 'turn',
+        turnId,
+        idempotencyKey,
+        mode,
+        resolvedMode: mode === 'freeform' ? (gen.output.inferredMode || 'freeform') : mode,
+        parseMode: gen.output.parseMode,
+        playerInput,
+        narration: gen.output.narration,
+        dialogue: gen.output.dialogue,
+        appliedStateDelta: deltaRes.appliedDelta,
+        significantEvents: gen.output.significantEvents,
+        continuityNotes: gen.output.continuityNotes,
+        warnings: [...(gen.meta?.warnings || []), ...deltaRes.warnings],
+        providerMeta: {
+          providerId: gen.meta.providerId,
+          modelId: gen.meta.modelId,
+          usage: gen.meta.usage,
+          latencyMs: gen.meta.latencyMs,
+          diagnostics: phase1.prompt.diagnostics
+        }
+      });
+
+      deltaRes.nextState.lastSeq = turnRecord.seq;
+      deltaRes.nextState.turnCount = loaded.activeTurns.length + 1;
+      const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
+      const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
+        ...loaded.metadata,
+        turnCount: nextState.turnCount,
+        lastSeq: turnRecord.seq,
+        lastTurnAt: turnRecord.ts
+      });
+
+      const unsummarizedCount = nextMeta.lastSeq - (nextMeta.lastSummarizedSeq || 0);
+      const shouldAutoSummarize = Boolean(
+        nextMeta.autoSummarize &&
+        unsummarizedCount >= (nextMeta.autoSummarizeInterval || 12) + 2
+      );
+
+      return { turn: turnRecord, state: nextState, metadata: nextMeta, deduplicated: false, shouldAutoSummarize };
+    });
+
+    // Opt-in non-blocking background auto-summarization (disabled by default)
+    if (committed.shouldAutoSummarize) {
+      this.summarize(sessionId, { keepRecentTurns: 2 }).catch((err) => {
+        this.logger?.warn('Opt-in auto-summarization failed (non-blocking)', { sessionId, errorCode: err?.code });
+      });
+    }
+
+    return {
+      turn: committed.turn,
+      state: committed.state,
+      metadata: committed.metadata,
+      deduplicated: false
+    };
+  }
+
+  /**
+   * Regenerate the latest active turn while preserving the superseded turn in turns.jsonl.
+   */
+  async regenerateLastTurn(sessionId, signal = null) {
+    const phase1 = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      if (loaded.metadata.status === 'archived') {
+        throw makeError(409, 'SESSION_ARCHIVED', 'Cannot regenerate turns in an archived session.');
+      }
+      if (loaded.activeTurns.length === 0) {
+        throw makeError(400, 'NO_TURNS', 'No turn exists to regenerate.');
+      }
+      const last = loaded.activeTurns[loaded.activeTurns.length - 1];
+      const priorTurns = loaded.activeTurns.slice(0, -1);
+      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, loaded.state, last.playerInput || '');
+      const prompt = buildNarrativePrompt({
+        baseline: loaded.baseline,
+        state: loaded.state,
+        recentTurns: priorTurns,
+        summaries: loaded.summaries,
+        excerpts,
+        mode: last.mode,
+        playerInput: last.playerInput || 'Begin the story with an engaging, playable opening scene.',
+        budgetBytes: loaded.baseline.config.promptBudgetBytes
+      });
+      return { target: last, capturedLastSeq: loaded.lastSeq, prompt };
+    });
+
+    const orchestrator = this._requireProvider();
+    const gen = await orchestrator.executeStructured({
+      requestId: `req_regen_${crypto.randomUUID().slice(0, 12)}`,
+      task: `narrative_regenerate_${phase1.target.mode}`,
+      prompt: phase1.prompt,
+      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+      signal
+    });
+
+    return this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      if (loaded.lastSeq !== phase1.capturedLastSeq) {
+        throw makeError(409, 'SEQUENCE_CONFLICT', 'Session changed while regenerating. Please retry.');
+      }
+
+      await this.sessionsStore.appendTurn(sessionId, {
+        recordType: 'turn_superseded',
+        supersededTurnId: phase1.target.turnId,
+        reason: 'Regenerated by player.'
+      });
+
+      const deltaRes = validateAndApplyStateDelta(loaded.state, gen.output.proposedStateDelta, {
+        seq: loaded.lastSeq + 2,
+        source: 'turn_delta'
+      });
+      const turnId = `turn_${crypto.randomUUID().slice(0, 12)}`;
+      const turnRecord = await this.sessionsStore.appendTurn(sessionId, {
+        schemaVersion: TURN_SCHEMA_VERSION,
+        recordType: 'turn',
+        turnId,
+        idempotencyKey: `regen_${phase1.target.turnId}_${Date.now()}`,
+        regeneratedFromTurnId: phase1.target.turnId,
+        mode: phase1.target.mode,
+        resolvedMode: phase1.target.mode === 'freeform' ? (gen.output.inferredMode || 'freeform') : phase1.target.mode,
+        parseMode: gen.output.parseMode,
+        playerInput: phase1.target.playerInput,
+        narration: gen.output.narration,
+        dialogue: gen.output.dialogue,
+        appliedStateDelta: deltaRes.appliedDelta,
+        significantEvents: gen.output.significantEvents,
+        continuityNotes: gen.output.continuityNotes,
+        warnings: [...(gen.meta?.warnings || []), ...deltaRes.warnings],
+        providerMeta: {
+          providerId: gen.meta.providerId,
+          modelId: gen.meta.modelId,
+          usage: gen.meta.usage,
+          latencyMs: gen.meta.latencyMs,
+          diagnostics: phase1.prompt.diagnostics
+        }
+      });
+
+      deltaRes.nextState.lastSeq = turnRecord.seq;
+      deltaRes.nextState.turnCount = loaded.activeTurns.length;
+      const nextState = await this.sessionsStore.writeState(sessionId, deltaRes.nextState);
+      const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
+        ...loaded.metadata,
+        turnCount: nextState.turnCount,
+        lastSeq: turnRecord.seq,
+        lastTurnAt: turnRecord.ts
+      });
+
+      return { turn: turnRecord, supersededTurnId: phase1.target.turnId, state: nextState, metadata: nextMeta };
+    });
+  }
+
+  /**
+   * M5.4 Continuity Summarization (manual baseline + opt-in auto trigger).
+   * Appends a versioned snapshot into `summaries.jsonl` without ever mutating `turns.jsonl`.
+   * Failed summarization never damages turns or story state.
+   */
+  async summarize(sessionId, { keepRecentTurns = 2, signal = null } = {}) {
+    const safeKeep = Number.isInteger(keepRecentTurns) && keepRecentTurns >= 0 ? Math.min(8, keepRecentTurns) : 2;
+    const phase1 = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+      if (loaded.activeTurns.length === 0) {
+        throw makeError(400, 'NOTHING_TO_SUMMARIZE', 'No turns exist to summarize yet.');
+      }
+
+      const prevSummary = loaded.summaries.length > 0 ? loaded.summaries[loaded.summaries.length - 1] : null;
+      const lastSummarizedSeq = prevSummary?.coveredSeqRange?.endSeq || 0;
+      const eligible = safeKeep > 0 && loaded.activeTurns.length > safeKeep
+        ? loaded.activeTurns.slice(0, loaded.activeTurns.length - safeKeep)
+        : loaded.activeTurns;
+      const unsummarized = eligible.filter((t) => t.seq > lastSummarizedSeq);
+
+      if (unsummarized.length === 0) {
+        return { skipped: true, reason: 'already_summarized', summary: prevSummary, metadata: loaded.metadata };
+      }
+
+      const prompt = buildSummaryPrompt({
+        baseline: loaded.baseline,
+        state: loaded.state,
+        previousSummary: prevSummary,
+        turnsToSummarize: unsummarized
+      });
+
+      return {
+        skipped: false,
+        prompt,
+        coveredSeqRange: {
+          startSeq: unsummarized[0].seq,
+          endSeq: unsummarized[unsummarized.length - 1].seq,
+          turnCount: unsummarized.length
+        },
+        provenance: {
+          turnIds: unsummarized.map((t) => t.turnId),
+          promptVersion: SUMMARY_PROMPT_VERSION,
+          contextManifestHash: prompt.contextManifestHash
+        }
+      };
+    });
+
+    if (phase1.skipped) {
+      return { skipped: true, reason: phase1.reason, summary: phase1.summary, metadata: phase1.metadata };
+    }
+
+    const orchestrator = this._requireProvider();
+    const gen = await orchestrator.executeStructured({
+      requestId: `req_sum_${crypto.randomUUID().slice(0, 12)}`,
+      task: 'narrative_summary',
+      prompt: phase1.prompt,
+      parseOutput: (rawText) => parseSummaryOutput(rawText),
+      signal
+    });
+
+    return this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+
+      const summaryId = `sum_${crypto.randomUUID().slice(0, 12)}`;
+      const record = await this.sessionsStore.appendSummary(sessionId, {
+        schemaVersion: SUMMARY_SCHEMA_VERSION,
+        sessionId,
+        summaryId,
+        coveredSeqRange: phase1.coveredSeqRange,
+        rollingSummary: gen.output.rollingSummary,
+        importantEvents: gen.output.importantEvents,
+        relationships: gen.output.relationships,
+        discoveries: gen.output.discoveries,
+        promises: gen.output.promises,
+        unresolvedConflicts: gen.output.unresolvedConflicts,
+        objectives: gen.output.objectives,
+        timelineNotes: gen.output.timelineNotes,
+        knowledgeChanges: gen.output.knowledgeChanges,
+        provenance: phase1.provenance,
+        warnings: gen.meta?.warnings || [],
+        providerMeta: {
+          providerId: gen.meta.providerId,
+          modelId: gen.meta.modelId,
+          usage: gen.meta.usage,
+          latencyMs: gen.meta.latencyMs
+        }
+      });
+
+      const nextMeta = await this.sessionsStore.writeMetadata(sessionId, {
+        ...loaded.metadata,
+        lastSummarizedSeq: Math.max(loaded.metadata.lastSummarizedSeq || 0, phase1.coveredSeqRange.endSeq),
+        lastSummaryAt: record.ts
+      });
+
+      return { skipped: false, summary: record, metadata: nextMeta };
+    });
+  }
+}
