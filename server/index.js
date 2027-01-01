@@ -2,6 +2,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CharactersService } from '../characters/service.js';
+import { BackupService } from '../exports/backup-service.js';
+import { ExportService } from '../exports/service.js';
 import { getNarrativeContext } from '../narratives/context-provider.js';
 import { NarrativeService } from '../narratives/service.js';
 import { parseBatchCredentials, sanitizeBatchPreview } from '../providers/batch-parser.js';
@@ -40,9 +42,7 @@ const DEFAULT_SETTINGS = {
   updatedAt: null
 };
 
-const PLANNED_API_MILESTONES = [
-  { prefix: '/api/exports', milestone: 'M7', label: 'Export, Import & Previewer' }
-];
+const PLANNED_API_MILESTONES = [];
 
 function sanitizeSettings(input, current) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -157,6 +157,16 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     providerOrchestrator,
     logger
   });
+
+  // M7 — Secret-free portable export/re-import & local backups
+  const exportService = new ExportService(layout, {
+    narrativeStore,
+    charactersStore,
+    sessionsStore,
+    providerConfigStore,
+    settingsPath
+  });
+  const backupService = new BackupService(layout, exportService);
 
   const router = createRouter();
 
@@ -654,6 +664,79 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     }
   });
 
+  router.post(/^\/api\/sessions\/(?<sessionId>[^/]+)\/preview$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    const reqAbort = new AbortController();
+    const onResClose = () => { if (!res.writableEnded) reqAbort.abort(new Error('client_disconnected')); };
+    res.once('close', onResClose);
+    try {
+      const result = await sessionsService.previewTurn(params.sessionId, body, reqAbort.signal);
+      sendJson(res, 200, { preview: result, requestId });
+    } finally {
+      res.removeListener('close', onResClose);
+    }
+  });
+
+  // M7.0 — Portable Secret-Free Export & Re-Import routes
+  const MAX_IMPORT_JSON_BYTES = 48 * 1024 * 1024;
+  router.post('/api/exports/create', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, 16 * 1024);
+    const bundle = await exportService.createExport({
+      scope: body.scope || 'project',
+      targetId: body.targetId || null,
+      includePreferences: body.includePreferences === true
+    });
+    sendJson(res, 200, { bundle, requestId });
+  });
+
+  router.post('/api/exports/preview', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, MAX_IMPORT_JSON_BYTES);
+    const bundle = body.bundle || body;
+    const preview = await exportService.previewImport(bundle);
+    sendJson(res, 200, { preview, requestId });
+  });
+
+  router.post('/api/exports/import', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, MAX_IMPORT_JSON_BYTES);
+    const bundle = body.bundle;
+    const result = await exportService.applyImport(bundle, {
+      confirm: body.confirm === true,
+      replaceExisting: body.replaceExisting === true
+    });
+    sendJson(res, 200, { result, requestId });
+  });
+
+  // M7.1 — Local Secret-Free Backup & Restore routes
+  router.get('/api/backups', async (_req, res, { requestId }) => {
+    const data = await backupService.listBackups();
+    sendJson(res, 200, { ...data, requestId });
+  });
+
+  router.post('/api/backups', async (req, res, { requestId }) => {
+    const body = await readJsonBody(req, 16 * 1024);
+    const backup = await backupService.createBackup({ label: body.label || '' });
+    sendJson(res, 201, { backup, requestId });
+  });
+
+  router.get(/^\/api\/backups\/(?<backupId>[^/]+)\/preview$/, async (_req, res, { requestId, params }) => {
+    const preview = await backupService.previewRestore(params.backupId);
+    sendJson(res, 200, { preview, requestId });
+  });
+
+  router.post(/^\/api\/backups\/(?<backupId>[^/]+)\/restore$/, async (req, res, { requestId, params }) => {
+    const body = await readJsonBody(req, 16 * 1024);
+    const result = await backupService.restoreBackup(params.backupId, {
+      confirm: body.confirm === true,
+      replaceExisting: body.replaceExisting === true
+    });
+    sendJson(res, 200, { result, requestId });
+  });
+
+  router.delete(/^\/api\/backups\/(?<backupId>[^/]+)$/, async (_req, res, { requestId, params, query }) => {
+    const result = await backupService.deleteBackup(params.backupId, { confirmed: query.get('confirm') === 'true' });
+    sendJson(res, 200, { ...result, requestId });
+  });
+
   router.delete(/^\/api\/sessions\/(?<sessionId>[^/]+)$/, async (_req, res, { requestId, params, query }) => {
     const confirmed = query.get('confirm') === 'true';
     const result = await sessionsService.delete(params.sessionId, { confirmed });
@@ -976,6 +1059,8 @@ export async function createAppServer(configOverrides = {}, deps = {}) {
     charactersService,
     sessionsStore,
     sessionsService,
+    exportService,
+    backupService,
     vaultService,
     providerConfigStore,
     providerOrchestrator,

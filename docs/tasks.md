@@ -54,3 +54,16 @@
 - [x] M6.4: Streaming UI in `#gameplay`, batched DOM updates, smart auto-scroll, cancel/retry/session-switch isolation, EN/ID keys
 - [x] M6.5 Automated tests: `105` unit + `3` UI + `40` integration = `148/148 PASS`
 - [x] Live Chrome verification (5 PASS + live provisional card confirmed; MCP click timeout on open SSE documented), `docs/M6_REPORT.md`, commits, and clean public push
+
+## M6.0.1 — Cancellation-vs-Commit Race Hotfix
+- [x] Recheck `signal.aborted` inside Phase 2 `withSessionLock()` in both opening and turn pipelines (`c6437ec`)
+- [x] Deterministic barrier-synchronized regression tests (`149/149 PASS`) & `docs/M6_0_1_REPORT.md`
+
+## M7 — Export/Re-Import, Backup/Restore & Response Previewer
+- [x] B1: Read-only audit (`docs/M7_ARCHITECTURE_AUDIT.md`, `docs/M7_IMPLEMENTATION_PLAN.md`, `docs/M7_TASKS.md`)
+- [x] M7.0: Portable secret-free export/re-import (`exports/service.js` + `/api/exports/*`)
+- [x] M7.1: Local backup & restore (`exports/backup-service.js` + `/api/backups/*`)
+- [x] M7.2: Isolated Response Previewer (`SessionsService.previewTurn()` + `/api/sessions/:id/preview`)
+- [x] M7.3: `#history` UI view (`ui/js/views/history.js`), EN/ID keys, overview roadmap updated
+- [x] M7.4 Automated tests: `107` unit + `3` UI + `44` integration = `154/154 PASS`
+- [x] Live Chrome verification (`5/5 PASS`), `docs/M7_REPORT.md`, commits, and clean public push

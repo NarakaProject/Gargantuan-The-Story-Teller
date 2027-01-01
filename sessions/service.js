@@ -458,13 +458,16 @@ export class SessionsService {
           signal
         });
 
-    if (extractor) {
+    if (extractor && !signal?.aborted) {
       const tail = extractor.finish();
       if (tail) onEvent({ type: 'text_delta', text: tail });
     }
 
-    // Phase 2: commit atomically under lock
+    // Phase 2: commit linearization boundary — cancellation wins if aborted before durable append begins.
     const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      if (signal?.aborted) {
+        throw makeError(499, 'REQUEST_CANCELLED', 'Opening generation was cancelled before commit.');
+      }
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
       if (loaded.metadata.status === 'archived') {
@@ -670,13 +673,16 @@ export class SessionsService {
           signal
         });
 
-    if (extractor) {
+    if (extractor && !signal?.aborted) {
       const tail = extractor.finish();
       if (tail) onEvent({ type: 'text_delta', text: tail });
     }
 
-    // Phase 2: re-verify sequence, validate delta, append turn, commit state atomically
+    // Phase 2: commit linearization boundary — cancellation wins if aborted before durable append begins.
     const committed = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      if (signal?.aborted) {
+        throw makeError(499, 'REQUEST_CANCELLED', 'Turn generation was cancelled before commit.');
+      }
       const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
       if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
       const dup = loaded.activeTurns.find((t) => t.idempotencyKey === idempotencyKey) ||
@@ -793,6 +799,106 @@ export class SessionsService {
    */
   async submitTurnStream(sessionId, input, { signal = null, onEvent = () => {} } = {}) {
     return this._runTurnPipeline(sessionId, input, { stream: true, signal, onEvent });
+  }
+
+  /**
+   * M7.2 — Isolated Response Previewer.
+   *
+   * Generates a proposed AI narrative turn against the session's current snapshot and runs
+   * the authoritative parser + dry-run state-delta validation on a cloned copy of state.
+   * NEVER appends to `turns.jsonl`, NEVER writes `state.json`/`metadata.json`,
+   * NEVER bumps `historyRevision`, and NEVER invalidates summaries.
+   */
+  async previewTurn(sessionId, input = {}, signal = null) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw makeError(400, 'INVALID_INPUT', 'Preview payload must be a JSON object.');
+    }
+    const mode = String(input.mode || 'do').toLowerCase();
+    if (!INPUT_MODES.has(mode)) {
+      throw makeError(400, 'INVALID_MODE', 'mode must be "opening", "say", "do", "event", or "freeform".');
+    }
+    const rawInput = cleanStoryText(input.input || '', 4000);
+    if (mode !== 'opening' && !rawInput) {
+      throw makeError(400, 'MISSING_PLAYER_INPUT', 'Player input cannot be empty for non-opening previews.');
+    }
+    const playerInput = mode === 'opening' && !rawInput
+      ? 'Begin the story with an engaging, playable opening scene.'
+      : rawInput;
+
+    // Read-only Phase 1 snapshot under lock
+    const snapshot = await this.sessionsStore.withSessionLock(sessionId, async () => {
+      const loaded = await this.sessionsStore.loadAndReconcile(sessionId);
+      if (!loaded.found) throw makeError(404, 'SESSION_NOT_FOUND', `Session "${sessionId}" was not found.`);
+      if (!loaded.valid) throw makeError(422, 'CORRUPT_SESSION', loaded.error || 'Session is unreadable.');
+
+      const excerpts = await this._selectExcerptsForTurn(loaded.baseline, loaded.state, playerInput);
+      const latestSummary = loaded.summaries.length > 0 ? loaded.summaries[loaded.summaries.length - 1] : null;
+      const turnsForPrompt = mode === 'opening'
+        ? []
+        : latestSummary
+          ? loaded.activeTurns.filter((t) => t.seq > (latestSummary.coveredSeqRange?.endSeq || 0) - 2)
+          : loaded.activeTurns;
+
+      const prompt = buildNarrativePrompt({
+        baseline: loaded.baseline,
+        state: loaded.state,
+        recentTurns: turnsForPrompt,
+        summaries: loaded.summaries,
+        excerpts,
+        mode,
+        playerInput,
+        budgetBytes: loaded.baseline.config.promptBudgetBytes
+      });
+
+      return {
+        prompt,
+        stateClone: JSON.parse(JSON.stringify(loaded.state)),
+        baseSeq: loaded.lastSeq,
+        historyRevision: loaded.historyRevision
+      };
+    });
+
+    const orchestrator = this._requireProvider();
+    const requestId = `req_preview_${crypto.randomUUID().slice(0, 12)}`;
+    const gen = await orchestrator.executeStructured({
+      requestId,
+      task: `narrative_preview_${mode}`,
+      prompt: snapshot.prompt,
+      parseOutput: (rawText) => parseNarrativeTurnOutput(rawText),
+      signal
+    });
+
+    // Dry-run delta validation strictly on cloned state — ZERO writes!
+    const deltaRes = validateAndApplyStateDelta(snapshot.stateClone, gen.output.proposedStateDelta, {
+      seq: snapshot.baseSeq + 1,
+      source: 'turn_delta'
+    });
+
+    return {
+      committed: false,
+      previewOnly: true,
+      sessionId,
+      baseSeq: snapshot.baseSeq,
+      historyRevision: snapshot.historyRevision,
+      mode,
+      playerInput: mode === 'opening' ? rawInput : playerInput,
+      parseMode: gen.output.parseMode,
+      inferredMode: gen.output.inferredMode,
+      narration: gen.output.narration,
+      dialogue: gen.output.dialogue,
+      proposedStateDelta: deltaRes.appliedDelta,
+      significantEvents: gen.output.significantEvents,
+      continuityNotes: gen.output.continuityNotes,
+      warnings: [...(gen.meta?.warnings || []), ...deltaRes.warnings],
+      providerMeta: {
+        providerId: gen.meta.providerId,
+        modelId: gen.meta.modelId,
+        finishReason: gen.meta.finishReason,
+        usage: gen.meta.usage,
+        latencyMs: gen.meta.latencyMs,
+        diagnostics: snapshot.prompt.diagnostics
+      }
+    };
   }
 
   /**

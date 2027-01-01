@@ -225,15 +225,10 @@ describe('server HTTP integration (M1)', () => {
     assert.equal(oversized.json.error.code, 'PAYLOAD_TOO_LARGE');
   });
 
-  it('returns explicit 501 NOT_IMPLEMENTED for planned M7 APIs', async () => {
-    for (const [apiPath, expectedMilestone] of [
-      ['/api/exports', 'M7']
-    ]) {
-      const res = await rawRequest({ port, path: apiPath });
-      assert.equal(res.status, 501, `Expected 501 for ${apiPath}`);
-      assert.equal(res.json.error.code, 'NOT_IMPLEMENTED');
-      assert.equal(res.json.error.milestone, expectedMilestone);
-    }
+  it('returns 404 API_NOT_FOUND for unknown API routes (M1–M7 APIs are active)', async () => {
+    const res = await rawRequest({ port, path: '/api/nonexistent-endpoint' });
+    assert.equal(res.status, 404);
+    assert.equal(res.json.error.code, 'API_NOT_FOUND');
   });
 
   it('serves the UI shell and i18n assets cleanly', async () => {

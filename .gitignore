@@ -9,7 +9,7 @@
 # Runtime local-first data (narratives, sessions, vault, logs, exports)
 data/
 logs/
-exports/
+/data/exports/
 *.jsonl
 *.bak
 *.tmp

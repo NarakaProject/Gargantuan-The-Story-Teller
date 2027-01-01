@@ -2,7 +2,7 @@
 
 A local-first, narrative-agnostic AI interactive storytelling platform built on **Node.js** with **zero runtime dependencies**.
 
-> **Current Status:** **M1** (Foundation), **M2/v3.1** (Narrative Packs & Multi-Doc Import), **M3** (Character Integration), **M4–M4.2.1** (Encrypted Vault, 9 Providers, Key Pools, Local Ollama/OpenAI-Compatible, DNS-Pinned Fetch), **M5.0–M5.5.1** (Story Sessions, `SAY`/`DO`/`EVENT`/`FREEFORM`, Regeneration Rollback, Summary Dependency Integrity & Snapshot Guards), and **M6** (Streaming Narrative Output: native SSE/NDJSON adapters across all 9 providers, incremental JSON narration extractor, SSE session transport & reading-first provisional UI) are implemented and verified (**148/148** automated tests + live Chrome verification).  
+> **Current Status:** **M1–M6.0.1** (Foundation, Narrative Packs, Character Integration, Encrypted Vault & 9 Providers, Story Sessions, Regeneration Rollback, Summary Dependency Integrity, Native Streaming & Phase 2 Cancel Race Hotfix) and **M7** (Portable Secret-Free Export/Re-Import, Local Backup/Restore & Isolated Response Previewer) are implemented and verified (**154/154** automated tests + live Chrome verification).  
 > **Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller  
 > Export/Backup/Response Previewer (**M7**) and advanced post-M5 features remain planned / unimplemented.
 
@@ -73,6 +73,10 @@ On first run only, one small generic sample pack (**The Lantern Quay**) is seede
 - [M6_ARCHITECTURE_AUDIT.md](./docs/M6_ARCHITECTURE_AUDIT.md) — M6 read-only provider & streaming audit
 - [M6_IMPLEMENTATION_PLAN.md](./docs/M6_IMPLEMENTATION_PLAN.md) — M6 streaming architecture plan
 - [M6_REPORT.md](./docs/M6_REPORT.md) — M6 streaming narrative output, provider matrix & verification report
+- [M6_0_1_REPORT.md](./docs/M6_0_1_REPORT.md) — M6.0.1 Phase 2 cancellation-vs-commit race hotfix
+- [M7_ARCHITECTURE_AUDIT.md](./docs/M7_ARCHITECTURE_AUDIT.md) — M7 storage & security audit
+- [M7_IMPLEMENTATION_PLAN.md](./docs/M7_IMPLEMENTATION_PLAN.md) — M7 export/backup/previewer plan
+- [M7_REPORT.md](./docs/M7_REPORT.md) — M7 export/re-import, backup/restore & Response Previewer report
 
 ### M5 Planning & Read-Only Audit
 - [M5_ARCHITECTURE_AUDIT.md](./docs/M5_ARCHITECTURE_AUDIT.md) — End-to-end architecture audit & bottlenecks

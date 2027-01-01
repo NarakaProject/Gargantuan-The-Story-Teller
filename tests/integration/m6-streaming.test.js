@@ -262,4 +262,124 @@ describe('M6.2–M6.3 Integration — SSE Streaming Sessions, All Modes, Cancel,
     assert.notEqual(streamOk, classicOk, 'exactly one concurrent turn should commit');
     assert.equal((await active.req('GET', `/api/sessions/${sessionId}`)).data.totalTurns, 3);
   });
+
+  it('M6.0.1: aborts commit deterministically when signal aborts while waiting for Phase 2 session lock (opening & turn)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m601-race-'));
+    dirs.push(dir);
+    let providerDoneResolve;
+    let providerDone = new Promise((r) => { providerDoneResolve = r; });
+
+    let nextFlag = 'ghost_open';
+    active = await bootServer(dir, async (_m, signal) => {
+      const res = makeNdjsonStream(splitJsonChunks({ narration: 'Should not commit after cancel.', stateDelta: { setFlags: { [nextFlag]: true } } }, 32), { signal });
+      queueMicrotask(() => providerDoneResolve?.());
+      return res;
+    });
+    const sessionId = await createSession(active.req);
+    const store = active.app.sessionsStore;
+
+    // 1. Opening race: hold lock, finish provider, abort BEFORE releasing lock
+    let releaseLock;
+    let lockAcquiredResolve;
+    const lockAcquired = new Promise((r) => { lockAcquiredResolve = r; });
+    const lockHolder = store.withSessionLock(sessionId, async () => {
+      lockAcquiredResolve();
+      await new Promise((r) => { releaseLock = r; });
+    });
+    await lockAcquired;
+
+    // Wait briefly? No — call opening with lock already released for Phase 1, then acquire lock during provider!
+    releaseLock();
+    await lockHolder;
+
+    let holdPhase2Lock = true;
+    let releasePhase2;
+    let phase2LockHeldResolve;
+    const phase2LockHeld = new Promise((r) => { phase2LockHeldResolve = r; });
+    const origExec = active.app.providerOrchestrator.executeStructuredStream.bind(active.app.providerOrchestrator);
+    let lockTask = null;
+    active.app.providerOrchestrator.executeStructuredStream = async (opts) => {
+      const out = await origExec(opts);
+      if (holdPhase2Lock) {
+        holdPhase2Lock = false;
+        lockTask = store.withSessionLock(sessionId, async () => {
+          phase2LockHeldResolve();
+          await new Promise((r) => { releasePhase2 = r; });
+        });
+        await phase2LockHeld;
+      }
+      return out;
+    };
+
+    const acOpen = new AbortController();
+    const openProm = active.app.sessionsService.generateOpeningStream(sessionId, {}, { signal: acOpen.signal });
+    await phase2LockHeld;
+    acOpen.abort();
+    releasePhase2();
+    await lockTask;
+    await assert.rejects(() => openProm, { code: 'REQUEST_CANCELLED' });
+
+    const afterOpenCancel = (await active.req('GET', `/api/sessions/${sessionId}`)).data;
+    assert.equal(afterOpenCancel.totalTurns, 0);
+    assert.equal(afterOpenCancel.metadata.openingGenerated, false);
+    assert.equal(afterOpenCancel.state.storyFlags.ghost_open, undefined);
+
+    // 2. Normal opening succeeds when not cancelled
+    nextFlag = 'real_opening';
+    await active.app.sessionsService.generateOpeningStream(sessionId, {});
+    assert.equal((await active.req('GET', `/api/sessions/${sessionId}`)).data.totalTurns, 1);
+
+    // 3. Normal turn race: finish provider, hold Phase 2 lock, abort BEFORE releasing lock
+    nextFlag = 'ghost_turn';
+    holdPhase2Lock = true;
+    let releaseTurnPhase2;
+    let turnLockHeldResolve;
+    const turnLockHeld = new Promise((r) => { turnLockHeldResolve = r; });
+    let turnLockTask = null;
+    active.app.providerOrchestrator.executeStructuredStream = async (opts) => {
+      const out = await origExec(opts);
+      if (holdPhase2Lock) {
+        holdPhase2Lock = false;
+        turnLockTask = store.withSessionLock(sessionId, async () => {
+          turnLockHeldResolve();
+          await new Promise((r) => { releaseTurnPhase2 = r; });
+        });
+        await turnLockHeld;
+      }
+      return out;
+    };
+
+    const acTurn = new AbortController();
+    const turnProm = active.app.sessionsService.submitTurnStream(sessionId, { mode: 'do', input: 'Race turn.' }, { signal: acTurn.signal });
+    await turnLockHeld;
+    acTurn.abort();
+    releaseTurnPhase2();
+    await turnLockTask;
+    await assert.rejects(() => turnProm, { code: 'REQUEST_CANCELLED' });
+
+    const afterTurnCancel = await store.loadAndReconcile(sessionId);
+    assert.equal(afterTurnCancel.activeTurns.length, 1);
+    assert.equal(afterTurnCancel.state.storyFlags.ghost_turn, undefined);
+    assert.equal(afterTurnCancel.state.storyFlags.real_opening, true);
+    assert.equal(afterTurnCancel.metadata.historyRevision, 1);
+    assert.equal(afterTurnCancel.recovered, false);
+
+    // 4. Restore orchestrator & verify cancellation AFTER durable commit boundary leaves consistent session
+    active.app.providerOrchestrator.executeStructuredStream = origExec;
+    const acPost = new AbortController();
+    const origAppend = store.appendTurn.bind(store);
+    store.appendTurn = async (sid, rec) => {
+      const saved = await origAppend(sid, rec);
+      acPost.abort(); // abort AFTER durable turn append has completed
+      return saved;
+    };
+    const postRes = await active.app.sessionsService.submitTurnStream(sessionId, { mode: 'do', input: 'Post-commit abort.' }, { signal: acPost.signal });
+    assert.ok(postRes.turn.turnId);
+    store.appendTurn = origAppend;
+    const finalCheck = await store.loadAndReconcile(sessionId);
+    assert.equal(finalCheck.activeTurns.length, 2);
+    assert.equal(finalCheck.state.lastSeq, finalCheck.metadata.lastSeq);
+    assert.equal(finalCheck.recovered, false);
+    await providerDone;
+  });
 });

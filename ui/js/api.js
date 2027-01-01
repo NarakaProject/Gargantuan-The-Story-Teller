@@ -268,5 +268,16 @@ export const api = {
   regenerateLastTurn: (sessionId, payload = {}, options = {}) =>
     request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns/regenerate`, payload, options),
   summarizeSession: (sessionId, payload = {}, options = {}) =>
-    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/summarize`, payload, options)
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/summarize`, payload, options),
+  // M7 — Export/Import, Backup/Restore & Isolated Response Previewer
+  previewSessionTurn: (sessionId, payload, options = {}) =>
+    request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/preview`, payload, options),
+  createExport: (payload) => request('POST', '/api/exports/create', payload),
+  previewExportImport: (bundle) => request('POST', '/api/exports/preview', { bundle }),
+  confirmExportImport: (payload) => request('POST', '/api/exports/import', payload),
+  listBackups: () => request('GET', '/api/backups'),
+  createBackup: (payload = {}) => request('POST', '/api/backups', payload),
+  previewBackupRestore: (backupId) => request('GET', `/api/backups/${encodeURIComponent(backupId)}/preview`),
+  restoreBackup: (backupId, payload) => request('POST', `/api/backups/${encodeURIComponent(backupId)}/restore`, payload),
+  deleteBackup: (backupId) => request('DELETE', `/api/backups/${encodeURIComponent(backupId)}?confirm=true`)
 };

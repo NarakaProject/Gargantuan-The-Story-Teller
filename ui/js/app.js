@@ -3,6 +3,7 @@ import { el, replaceChildren, svgIcon } from './dom.js';
 import { getLanguage, loadLanguage, t } from './i18n.js';
 import { createAiSettingsController } from './views/ai-settings.js';
 import { createGameplayController } from './views/gameplay.js';
+import { createHistoryController } from './views/history.js';
 import { createLibraryController } from './views/library.js';
 import { createNewSessionController } from './views/new-session.js';
 
@@ -11,14 +12,12 @@ const NAV_ITEMS = [
   { id: 'library', icon: 'book', labelKey: 'nav.library', tag: 'M2', active: true },
   { id: 'new-session', icon: 'plus-circle', labelKey: 'nav.newSession', tag: 'M3', active: true },
   { id: 'gameplay', icon: 'feather', labelKey: 'nav.gameplay', tag: 'M5', active: true },
-  { id: 'history', icon: 'history', labelKey: 'nav.history', tag: 'M7', active: false },
+  { id: 'history', icon: 'history', labelKey: 'nav.history', tag: 'M7', active: true },
   { id: 'ai-settings', icon: 'cpu', labelKey: 'nav.aiSettings', tag: 'M4', active: true },
   { id: 'app-settings', icon: 'sliders', labelKey: 'nav.appSettings', tag: 'M1', active: true }
 ];
 
-const PLANNED_SECTIONS = {
-  history: { milestone: 'M7', titleKey: 'history.title', descKey: 'history.desc', items: ['history.item1', 'history.item2', 'history.item3'] }
-};
+const PLANNED_SECTIONS = {};
 
 const ROADMAP = [
   { code: 'M1', key: 'milestone.m1', done: true },
@@ -26,8 +25,8 @@ const ROADMAP = [
   { code: 'M3', key: 'milestone.m3', done: true },
   { code: 'M4', key: 'milestone.m4', done: true },
   { code: 'M5', key: 'milestone.m5', done: true },
-  { code: 'M6', key: 'milestone.m6', done: false },
-  { code: 'M7', key: 'milestone.m7', done: false },
+  { code: 'M6', key: 'milestone.m6', done: true },
+  { code: 'M7', key: 'milestone.m7', done: true },
   { code: 'M8', key: 'milestone.m8', done: false },
   { code: 'M9', key: 'milestone.m9', done: false }
 ];
@@ -66,6 +65,7 @@ function showToast(message) {
 
 const aiSettingsView = createAiSettingsController({ showToast });
 const gameplayView = createGameplayController({ showToast });
+const historyView = createHistoryController({ showToast });
 const libraryView = createLibraryController({ showToast });
 const newSessionView = createNewSessionController({
   showToast,
@@ -325,6 +325,8 @@ function render() {
     newSessionView.render(refs.viewRoot, refs);
   } else if (state.route === 'gameplay') {
     gameplayView.render(refs.viewRoot, refs);
+  } else if (state.route === 'history') {
+    historyView.render(refs.viewRoot, refs);
   } else if (state.route === 'ai-settings') {
     aiSettingsView.render(refs.viewRoot, refs);
   } else if (state.route === 'app-settings') {
