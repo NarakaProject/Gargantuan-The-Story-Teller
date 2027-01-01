@@ -15,7 +15,8 @@
 | **M5.4** | `50a8425` | Session-scoped continuity summarization (`sessions/summarizer.js`, `POST /api/sessions/:sessionId/summarize`), manual baseline + opt-in non-blocking `autoSummarize` (default `false`), append-only `summaries.jsonl`, session-scoped `characterKnowledgeDelta`, and 21-step E2E acceptance scenario (`tests/integration/m5-e2e.test.js`). |
 | **M5.3** | `e0d7e3b` | Reading-first Warm Paper / Deep Ink `#gameplay` view (`ui/js/views/gameplay.js`), `Start Story` handoff from `#new-session` `SessionInitDraft`, quiet visual distinction for `OPENING`/`SAY`/`DO`/`EVENT`/`FREEFORM`, collapsible Story State & Continuity drawer (with manual state correction and summary controls), session switcher/archive/resume/delete, EN/ID parity, responsive mobile layout. |
 | **M5 UI Fix** | `baa98eb` | Live Chrome verification caught 2 real composer bugs (`<textarea>` `.value` vs `setAttribute` in `ui/js/dom.js`, and live `#submit-turn-btn` `.disabled` sync in `ui/js/views/gameplay.js`); fixed and re-verified `5/5 PASS` in Chrome. |
-| **M5.5 Hotfix** | *(see [M5.5_REPORT.md](./M5.5_REPORT.md))* | Pre-turn `S(n-1)` regeneration rollback, single-record `replacesTurnId` atomic commit recovery, continuity summary invalidation, `historyRevision` concurrency guards, `state_correction` replay, and `CharactersStore` shallow-copy fix (`126/126 PASS`). |
+| **M5.5 Hotfix** | `85f0765` | Pre-turn `S(n-1)` regeneration rollback, single-record `replacesTurnId` atomic commit recovery, continuity summary invalidation, `historyRevision` concurrency guards, `state_correction` replay, and `CharactersStore` shallow-copy fix (`126/126 PASS`). |
+| **M5.5.1 Hotfix** | *(see [M5.5.1_REPORT.md](./M5.5.1_REPORT.md))* | Explicit `dependsOnSummaryIds` provenance, transitive summary invalidation, fail-closed cycle/malformed checks, and Phase 2 `409 SUMMARY_SNAPSHOT_STALE` commit guards (`133/133 PASS`). |
 
 ## Runtime Flow & Data Separation
 

@@ -2,7 +2,7 @@
 
 A local-first, narrative-agnostic AI interactive storytelling platform built on **Node.js** with **zero runtime dependencies**.
 
-> **Current Status:** **M1** (Foundation), **M2/v3.1** (Narrative Packs & Multi-Doc Import), **M3** (Character Integration), **M4–M4.2.1** (Encrypted Vault, 9 Providers, Key Pools, Local Ollama/OpenAI-Compatible, DNS-Pinned Fetch), **M5.0–M5.4** (Story Sessions, `SAY`/`DO`/`EVENT`/`FREEFORM` Turn Pipeline, Reading-First Gameplay UI, Continuity Summarization & Resume), and **M5.5** (Narrative Integrity Hotfix: exact `S(n-1)` regeneration rollback, single-record atomic commit recovery, continuity summary invalidation & concurrency hardening) are implemented and verified (**126/126** automated tests + live Chrome verification).  
+> **Current Status:** **M1** (Foundation), **M2/v3.1** (Narrative Packs & Multi-Doc Import), **M3** (Character Integration), **M4–M4.2.1** (Encrypted Vault, 9 Providers, Key Pools, Local Ollama/OpenAI-Compatible, DNS-Pinned Fetch), **M5.0–M5.4** (Story Sessions, `SAY`/`DO`/`EVENT`/`FREEFORM` Turn Pipeline, Reading-First Gameplay UI, Continuity Summarization & Resume), **M5.5** (Narrative Integrity Hotfix: exact `S(n-1)` regeneration rollback, single-record atomic commit recovery, continuity summary invalidation & concurrency hardening), and **M5.5.1** (Summary Dependency Integrity: `dependsOnSummaryIds`, transitive invalidation, fail-closed cycle/malformed checks & `409 SUMMARY_SNAPSHOT_STALE` commit guards) are implemented and verified (**133/133** automated tests + live Chrome verification).  
 > **Repository:** https://github.com/NarakaProject/Gargantuan-The-Story-Teller  
 > Export/Backup/Response Previewer (**M7**) and advanced post-M5 features remain planned / unimplemented.
 
@@ -69,6 +69,7 @@ On first run only, one small generic sample pack (**The Lantern Quay**) is seede
 - [M4.2.1_REPORT.md](./docs/M4.2.1_REPORT.md) — DNS rebinding protection & Anthropic connectivity semantics
 - [M5_REPORT.md](./docs/M5_REPORT.md) — Full M5.0–M5.4 narrative runtime, UI & verification report
 - [M5.5_REPORT.md](./docs/M5.5_REPORT.md) — Narrative integrity hotfix, recovery matrix & acceptance audit
+- [M5.5.1_REPORT.md](./docs/M5.5.1_REPORT.md) — Summary dependency provenance, transitive invalidation & stale snapshot guards
 
 ### M5 Planning & Read-Only Audit
 - [M5_ARCHITECTURE_AUDIT.md](./docs/M5_ARCHITECTURE_AUDIT.md) — End-to-end architecture audit & bottlenecks

@@ -39,3 +39,9 @@
 - [x] M5.5.5: Pre-M5.5 legacy session compatibility & migration recovery verification
 - [x] M5.5.6: Synchronize `README.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/implementation_plan.md`, `docs/tasks.md`, `docs/M5_REPORT.md`, and add `docs/M5.5_REPORT.md`
 - [x] M5.5.7: Full automated (`126/126`) + live Chrome verification (`7/7`), coherent commits, and clean public push
+
+## M5.5.1 — Summary Dependency Integrity Hotfix
+- [x] Problem A: Persist `provenance.dependsOnSummaryIds`, fail-closed dependency/cycle checks, fixed-point transitive invalidation in `filterValidSummaries()` and `regenerateLastTurn()`
+- [x] Problem B: Capture deterministic summary snapshot identity and reject stale/concurrent commits in Phase 2 (`409 SUMMARY_SNAPSHOT_STALE`)
+- [x] Regression matrix A–H (`92` unit + `3` UI + `38` integration = `133/133 PASS`)
+- [x] Live Chrome verification (`5/5` groups / `11/11` criteria), `docs/M5.5.1_REPORT.md`, commit, and public push

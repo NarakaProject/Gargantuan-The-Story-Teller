@@ -59,14 +59,14 @@ describe('M5.5 Integration — Crash Recovery, Summary Invalidation, Concurrency
     return { app, req, close: () => new Promise((r) => app.server.close(r)) };
   }
 
-  async function createStartedSession(req, customOpening = 'Fog curls across the wooden pier.') {
+  async function createStartedSession(req, customOpening = 'Fog curls across the wooden pier.', charName = 'Elena Vance') {
     await req('PUT', '/api/providers/ollama/config', {
       enabled: true,
       makeActive: true,
       baseUrl: 'http://localhost:11434',
       modelId: 'story-local:q4'
     });
-    const charRes = await req('POST', '/api/characters/the-lantern-quay', { displayName: 'Elena Vance', role: 'Clerk' });
+    const charRes = await req('POST', '/api/characters/the-lantern-quay', { displayName: charName, role: 'Clerk' });
     assert.equal(charRes.status, 201, `char create failed: ${JSON.stringify(charRes.data)}`);
     const charId = charRes.data.character.id;
     const intgRes = await req('POST', '/api/characters/the-lantern-quay/integrations/manual', {
@@ -347,5 +347,183 @@ describe('M5.5 Integration — Crash Recovery, Summary Invalidation, Concurrency
     // Session continues cleanly after migration
     const next = await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Continue.' });
     assert.equal(next.status, 201);
+  });
+
+  it('M5.5.1 Matrix A & H: persists dependsOnSummaryIds chain A -> B -> C, invalidates transitively, excludes from prompt & survives idempotent restart', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m551-chain-'));
+    dirs.push(dir);
+    let reply = '';
+    const seenPrompts = [];
+    active = await bootServer(dir, async (messages) => {
+      seenPrompts.push(messages[1].content);
+      return reply;
+    });
+    const sessionId = await createStartedSession(active.req);
+
+    // Build turns 2, 3, 4 (opening is seq 1)
+    reply = JSON.stringify({ narration: 'Turn 2 harbor event.' });
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Act 2.' });
+    reply = JSON.stringify({ narration: 'Turn 3 dock clue.' });
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Act 3.' });
+    reply = JSON.stringify({ narration: 'Turn 4 final signal.' });
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Act 4.' });
+
+    // Summary A (dependsOn: [])
+    reply = JSON.stringify({ rollingSummary: 'CHAIN_MARKER_A: opening and act 2.' });
+    const sA = (await active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 2 })).data.summary;
+    assert.deepEqual(sA.provenance.dependsOnSummaryIds, []);
+
+    // Summary B (dependsOn: [A])
+    reply = JSON.stringify({ rollingSummary: 'CHAIN_MARKER_B: act 3 builds on A.' });
+    const sB = (await active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 1 })).data.summary;
+    assert.deepEqual(sB.provenance.dependsOnSummaryIds, [sA.summaryId]);
+
+    // Summary C (dependsOn: [B])
+    reply = JSON.stringify({ rollingSummary: 'CHAIN_MARKER_C: act 4 builds on B.' });
+    const sC = (await active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 })).data.summary;
+    assert.deepEqual(sC.provenance.dependsOnSummaryIds, [sB.summaryId]);
+
+    // Invalidate turn covered by A (append replacement for seq 1 in turns.jsonl, simulating earlier turn invalidation)
+    const sessionDir = path.join(dir, 'sessions', sessionId);
+    const turnsPath = path.join(sessionDir, 'turns.jsonl');
+    const sumsPath = path.join(sessionDir, 'summaries.jsonl');
+    const rawTurnsBefore = await active.app.sessionsStore.readTurns(sessionId);
+    const openingTurn = rawTurnsBefore.records.find((r) => r.seq === 1);
+    await appendJsonl(turnsPath, {
+      schemaVersion: '1.0.0',
+      recordType: 'turn',
+      turnId: 'turn_opening_replaced',
+      replacesTurnId: openingTurn.turnId,
+      mode: 'opening',
+      playerInput: '',
+      narration: 'Revised opening.',
+      dialogue: [],
+      appliedStateDelta: {}
+    });
+
+    const sumsCountBefore = (await active.app.sessionsStore.readSummaries(sessionId)).records.length;
+
+    // Restart fresh server & verify A, B, C are ALL invalid, lastSummarizedSeq = 0, and NO duplicate invalidation records appended
+    await active.close();
+    active = await bootServer(dir, async (messages) => {
+      seenPrompts.push(messages[1].content);
+      return JSON.stringify({ narration: 'Post-invalidation turn.' });
+    });
+
+    const reloaded = (await active.req('GET', `/api/sessions/${sessionId}`)).data;
+    assert.equal(reloaded.summaries.length, 0);
+    assert.equal(reloaded.invalidatedSummariesCount, 3);
+    assert.equal(reloaded.metadata.lastSummarizedSeq, 0);
+
+    // Next narrative prompt MUST NOT contain A, B, or C!
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Continue onward.' });
+    const latestPrompt = seenPrompts[seenPrompts.length - 1];
+    assert.ok(!latestPrompt.includes('CHAIN_MARKER_A'));
+    assert.ok(!latestPrompt.includes('CHAIN_MARKER_B'));
+    assert.ok(!latestPrompt.includes('CHAIN_MARKER_C'));
+
+    // Reconciling repeatedly MUST be idempotent (no duplicate markers appended to summaries.jsonl)
+    await active.app.sessionsStore.loadAndReconcile(sessionId);
+    await active.app.sessionsStore.loadAndReconcile(sessionId);
+    const sumsCountAfter = (await active.app.sessionsStore.readSummaries(sessionId)).records.length;
+    assert.equal(sumsCountAfter, sumsCountBefore);
+
+    // Original A, B, C records remain preserved in append-only summaries.jsonl
+    const rawSumLines = await fs.readFile(sumsPath, 'utf8');
+    assert.ok(rawSumLines.includes('CHAIN_MARKER_A'));
+    assert.ok(rawSumLines.includes('CHAIN_MARKER_B'));
+    assert.ok(rawSumLines.includes('CHAIN_MARKER_C'));
+  });
+
+  it('M5.5.1 Matrix F & G: rejects stale summarization snapshots (409), handles concurrent summarize races, failure, cancellation & retry', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gargantuan-m551-stale-'));
+    dirs.push(dir);
+    let gate = null;
+    let holdSummarize = false;
+    let failSummarize = false;
+
+    active = await bootServer(dir, async (messages, signal) => {
+      const isSummary = (messages[0]?.content || '').includes('continuity archivist');
+      if (isSummary && failSummarize) {
+        failSummarize = false;
+        throw new TypeError('temporary provider outage');
+      }
+      if (isSummary && holdSummarize) {
+        await new Promise((resolve, reject) => {
+          gate = resolve;
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return JSON.stringify(isSummary ? { rollingSummary: 'STALE_OR_CONCURRENT_SUMMARY' } : { narration: 'Concurrent turn.' });
+    });
+
+    const sessionId = await createStartedSession(active.req);
+    const sessionB = await createStartedSession(active.req, 'Rain taps the lantern glass.', 'Devon Park');
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Turn 2.' });
+    await active.req('POST', `/api/sessions/${sessionB}/turns`, { mode: 'do', input: 'Session B Turn 2.' });
+
+    // 1. Stale snapshot due to concurrent turn advancing historyRevision
+    holdSummarize = true;
+    const staleReq = active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 });
+    await new Promise((r) => setTimeout(r, 40));
+    await active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Turn 3 advances revision.' });
+    const release1 = gate;
+    gate = null;
+    holdSummarize = false;
+    release1?.();
+    const staleRes = await staleReq;
+    assert.equal(staleRes.status, 409);
+    assert.equal(staleRes.data.error.code, 'SUMMARY_SNAPSHOT_STALE');
+
+    const afterStale = (await active.req('GET', `/api/sessions/${sessionId}`)).data;
+    assert.equal(afterStale.summaries.length, 0);
+    assert.equal(afterStale.metadata.lastSummarizedSeq, 0);
+
+    // 2. Provider failure while snapshot is current leaves summaries untouched
+    failSummarize = true;
+    const failRes = await active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 });
+    assert.ok(failRes.status >= 500);
+    assert.equal((await active.req('GET', `/api/sessions/${sessionId}`)).data.summaries.length, 0);
+
+    // 3. Client cancellation releases lock cleanly without committing
+    const ac = new AbortController();
+    holdSummarize = true;
+    const cancelProm = active.app.sessionsService.summarize(sessionId, { keepRecentTurns: 0, signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 40));
+    ac.abort();
+    await assert.rejects(() => cancelProm);
+    holdSummarize = false;
+    gate = null;
+
+    // 4. Concurrent double summarize on SAME session: 1 wins (201), 1 rejects (409 SUMMARY_SNAPSHOT_STALE)
+    const [raceA, raceB] = await Promise.all([
+      active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 }),
+      active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 })
+    ]);
+    const raceStatuses = [raceA.status, raceB.status].sort();
+    assert.deepEqual(raceStatuses, [201, 409]);
+
+    // 5. Independent sessions can summarize concurrently without blocking each other
+    const [indepA, indepB] = await Promise.all([
+      active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Turn 4.' })
+        .then(() => active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 })),
+      active.req('POST', `/api/sessions/${sessionB}/summarize`, { keepRecentTurns: 0 })
+    ]);
+    assert.equal(indepA.status, 201);
+    assert.equal(indepB.status, 201);
+
+    // 6. Summary invalidation during in-flight summarization rejects commit
+    holdSummarize = true;
+    const invReq = active.req('POST', `/api/sessions/${sessionId}/turns`, { mode: 'do', input: 'Turn 5.' })
+      .then(() => active.req('POST', `/api/sessions/${sessionId}/summarize`, { keepRecentTurns: 0 }));
+    await new Promise((r) => setTimeout(r, 60));
+    const releaseInv = gate;
+    gate = null;
+    holdSummarize = false;
+    await active.req('POST', `/api/sessions/${sessionId}/turns/regenerate`, {});
+    releaseInv?.();
+    const invRes = await invReq;
+    assert.equal(invRes.status, 409);
+    assert.equal(invRes.data.error.code, 'SUMMARY_SNAPSHOT_STALE');
   });
 });

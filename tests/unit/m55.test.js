@@ -331,3 +331,105 @@ describe('M5.5 Unit — Regenerate Last Turn Rollback Matrix (Cases A–H)', () 
     assert.deepEqual(rawTurnVers.map((t) => t.narration), ['v1', 'v2', 'v3']);
   });
 });
+
+describe('M5.5.1 Unit — Summary Dependency Graph, Transitive Invalidation & Fail-Closed Validation', () => {
+  it('Matrix A: transitively invalidates arbitrary-depth chain A -> B -> C -> D when A is invalidated', () => {
+    const store = new SessionsStore({ sessions: '/tmp/unused' });
+    const rawTurns = [
+      { seq: 1, recordType: 'turn', turnId: 't1' },
+      { seq: 2, recordType: 'turn', turnId: 't2' },
+      { seq: 3, recordType: 'turn', turnId: 't3' },
+      { seq: 4, recordType: 'turn', turnId: 't4' },
+      { seq: 5, recordType: 'turn', turnId: 't1b', replacesTurnId: 't1' }
+    ];
+    const hist = store.computeTurnHistory(rawTurns);
+    const rawSummaries = [
+      { seq: 1, summaryId: 'sA', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: [] } },
+      { seq: 2, summaryId: 'sB', coveredSeqRange: { startSeq: 2, endSeq: 2 }, provenance: { turnIds: ['t2'], dependsOnSummaryIds: ['sA'] } },
+      { seq: 3, summaryId: 'sC', coveredSeqRange: { startSeq: 3, endSeq: 3 }, provenance: { turnIds: ['t3'], dependsOnSummaryIds: ['sB'] } },
+      { seq: 4, summaryId: 'sD', coveredSeqRange: { startSeq: 4, endSeq: 4 }, provenance: { turnIds: ['t4'], dependsOnSummaryIds: ['sC'] } }
+    ];
+    const res = store.filterValidSummaries(rawSummaries, hist.activeTurns, hist.supersededIds, rawTurns);
+    assert.deepEqual(res.validSummaries, []);
+    assert.deepEqual(res.invalidatedSummaries.map((s) => s.summaryId), ['sA', 'sB', 'sC', 'sD']);
+    assert.equal(res.invalidatedSummaries[0].invalidReason, 'covers_superseded_turn');
+    assert.equal(res.invalidatedSummaries[1].invalidReason, 'dependency_invalidated');
+    assert.equal(res.invalidatedSummaries[2].invalidReason, 'dependency_invalidated');
+    assert.equal(res.invalidatedSummaries[3].invalidReason, 'dependency_invalidated');
+  });
+
+  it('Matrix B & C: partial invalidation keeps independent chains valid; multi-dependency fails when any parent invalidates', () => {
+    const store = new SessionsStore({ sessions: '/tmp/unused' });
+    const rawTurns = [
+      { seq: 1, recordType: 'turn', turnId: 't1' },
+      { seq: 2, recordType: 'turn', turnId: 't2' },
+      { seq: 3, recordType: 'turn', turnId: 't3' },
+      { seq: 4, recordType: 'turn', turnId: 't4' }
+    ];
+    const hist = store.computeTurnHistory(rawTurns);
+    const rawSummaries = [
+      { seq: 1, summaryId: 'sA', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: [] } },
+      { seq: 2, summaryId: 'sB', coveredSeqRange: { startSeq: 2, endSeq: 2 }, provenance: { turnIds: ['t2'], dependsOnSummaryIds: ['sA'] } },
+      { seq: 3, summaryId: 'sC', coveredSeqRange: { startSeq: 3, endSeq: 3 }, provenance: { turnIds: ['t3'], dependsOnSummaryIds: [] } },
+      { seq: 4, summaryId: 'sD', coveredSeqRange: { startSeq: 4, endSeq: 4 }, provenance: { turnIds: ['t4'], dependsOnSummaryIds: ['sC'] } },
+      { seq: 5, summaryId: 'sAC', coveredSeqRange: { startSeq: 4, endSeq: 4 }, provenance: { turnIds: ['t4'], dependsOnSummaryIds: ['sA', 'sC'] } },
+      { seq: 6, recordType: 'summary_invalidated', invalidatedSummaryIds: ['sA'] }
+    ];
+    const res = store.filterValidSummaries(rawSummaries, hist.activeTurns, hist.supersededIds, rawTurns);
+    assert.deepEqual(res.validSummaries.map((s) => s.summaryId), ['sC', 'sD']);
+    assert.deepEqual(res.invalidatedSummaries.map((s) => s.summaryId).sort(), ['sA', 'sAC', 'sB']);
+  });
+
+  it('Matrix D: legacy summaries without dependsOnSummaryIds remain readable and honor provenance/range rules', () => {
+    const store = new SessionsStore({ sessions: '/tmp/unused' });
+    const rawTurns = [
+      { seq: 1, recordType: 'turn', turnId: 't1' },
+      { seq: 2, recordType: 'turn', turnId: 't2' }
+    ];
+    const hist = store.computeTurnHistory(rawTurns);
+    const rawSummaries = [
+      { seq: 1, summaryId: 'sLeg1', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'] } },
+      { seq: 2, summaryId: 'sLeg2', coveredSeqRange: { startSeq: 2, endSeq: 2 } }
+    ];
+    const res = store.filterValidSummaries(rawSummaries, hist.activeTurns, hist.supersededIds, rawTurns);
+    assert.deepEqual(res.validSummaries.map((s) => s.summaryId), ['sLeg1', 'sLeg2']);
+    assert.deepEqual(res.invalidatedSummaries, []);
+  });
+
+  it('Matrix E: malformed, unknown, self, duplicate, and circular dependencies fail closed without affecting unrelated summaries', () => {
+    const store = new SessionsStore({ sessions: '/tmp/unused' });
+    const rawTurns = [{ seq: 1, recordType: 'turn', turnId: 't1' }];
+    const hist = store.computeTurnHistory(rawTurns);
+    const rawSummaries = [
+      { seq: 1, summaryId: 'sGood', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: [] } },
+      { seq: 2, summaryId: 'sUnknown', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['nope'] } },
+      { seq: 3, summaryId: 'sSelf', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['sSelf'] } },
+      { seq: 4, summaryId: 'sDup', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['sGood', 'sGood'] } },
+      { seq: 5, summaryId: 'sBadType', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: 'sGood' } },
+      { seq: 6, summaryId: 'sCyc1', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['sCyc2'] } },
+      { seq: 7, summaryId: 'sCyc2', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['sCyc1'] } },
+      { seq: 8, summaryId: 'sIntoCyc', coveredSeqRange: { startSeq: 1, endSeq: 1 }, provenance: { turnIds: ['t1'], dependsOnSummaryIds: ['sCyc1'] } }
+    ];
+    const res = store.filterValidSummaries(rawSummaries, hist.activeTurns, hist.supersededIds, rawTurns);
+    assert.deepEqual(res.validSummaries.map((s) => s.summaryId), ['sGood']);
+    const reasons = Object.fromEntries(res.invalidatedSummaries.map((s) => [s.summaryId, s.invalidReason]));
+    assert.equal(reasons.sUnknown, 'unknown_dependency');
+    assert.equal(reasons.sSelf, 'self_dependency');
+    assert.equal(reasons.sDup, 'duplicate_dependency');
+    assert.equal(reasons.sBadType, 'malformed_dependency');
+    assert.equal(reasons.sCyc1, 'circular_dependency');
+    assert.equal(reasons.sCyc2, 'circular_dependency');
+    assert.equal(reasons.sIntoCyc, 'circular_dependency');
+  });
+
+  it('collectTransitiveDependents handles order-independent and cyclic graphs safely', () => {
+    const store = new SessionsStore({ sessions: '/tmp/unused' });
+    const summaries = [
+      { summaryId: 'c', provenance: { dependsOnSummaryIds: ['b'] } },
+      { summaryId: 'b', provenance: { dependsOnSummaryIds: ['a'] } },
+      { summaryId: 'a', provenance: { dependsOnSummaryIds: ['c'] } },
+      { summaryId: 'x', provenance: { dependsOnSummaryIds: [] } }
+    ];
+    assert.deepEqual(store.collectTransitiveDependents(summaries, ['a']).sort(), ['a', 'b', 'c']);
+  });
+});

@@ -1,6 +1,6 @@
 # Security Policy & Architecture
 
-## 1. Active Protections (M1–M5.5)
+## 1. Active Protections (M1–M5.5.1)
 - **Loopback-only HTTP server** (`127.0.0.1`, `::1`, `localhost`), `Host`/`Origin`/`Sec-Fetch-Site` validation, strict CSP (`connect-src 'self'`, `script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `CORP: same-origin`, `Cache-Control: no-store` on API JSON.
 - **Credential Vault (M4):**
   - Async `crypto.scrypt` (`N=131072`, `r=8`, `p=1`, `maxmem=320 MiB`, strict bounds before KDF execution).
@@ -17,7 +17,7 @@
   - Immutable frozen baseline (`session.json`) separated from mutable `metadata.json`, authoritative `state.json`, and checksummed append-only `turns.jsonl` / `summaries.jsonl`.
   - Generated narrative content and learned character knowledge never overwrite source Narrative Packs or approved character definitions.
   - Proposed state deltas are strictly validated and filtered (`validateAndApplyStateDelta()`); forbidden prototype keys are rejected; malformed prose falls back safely without mutating state.
-  - Single-record `replacesTurnId` regeneration commit, `reconstructStateFromHistory()` rollback to exact `S(n-1)`, `historyRevision` + `activeLastTurnId` concurrency guards, mid-flight `archived` rejection, and `summary_invalidated` / provenance filtering prevent stale or superseded narrative effects from contaminating active state or prompts.
+  - Single-record `replacesTurnId` regeneration commit, `reconstructStateFromHistory()` rollback to exact `S(n-1)`, `historyRevision` + `activeLastTurnId` concurrency guards, mid-flight `archived` rejection, append-only `dependsOnSummaryIds` dependency graph with fail-closed cycle/malformed validation and transitive invalidation, and Phase 2 `409 SUMMARY_SNAPSHOT_STALE` summarization commit checks prevent stale or superseded narrative effects from contaminating active state or prompts.
 - **Authoritative State Ownership (M3/M4):**
   - Server owns `chainId`, `parentIntegrationId`, `revision`, `origin`, `epistemicStatus`, `state`, and `canonSnapshotHash`.
   - Model outputs remain `pending_review` / `unresolved` proposals requiring explicit approval.

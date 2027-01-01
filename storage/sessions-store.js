@@ -214,9 +214,10 @@ export class SessionsStore {
   }
 
   /**
-   * Exclude continuity summaries that were explicitly invalidated or cover any superseded turn.
-   * Preserves raw summary history inside summaries.jsonl while preventing obsolete facts from
-   * re-entering prompts or surviving restarts as active summaries (M5.5.3).
+   * Exclude continuity summaries that are directly invalid, have malformed/cyclic/unknown
+   * dependencies, or transitively depend on any invalid summary (M5.5.1).
+   * Preserves raw append-only summary history inside summaries.jsonl while ensuring
+   * deterministic, fail-closed continuity filtering independent of record order.
    */
   filterValidSummaries(rawSummaries, activeTurns, supersededIds, rawTurns = []) {
     const records = Array.isArray(rawSummaries) ? rawSummaries.filter((r) => r && typeof r === 'object') : [];
@@ -242,38 +243,150 @@ export class SessionsStore {
       }
     }
 
-    const validSummaries = [];
-    const invalidatedSummaries = [];
+    const summaryRecords = records.filter((s) => s.recordType !== 'summary_invalidated' && typeof s.summaryId === 'string');
+    const summaryById = new Map();
+    for (const s of summaryRecords) {
+      summaryById.set(s.summaryId, s);
+    }
 
-    for (const s of records) {
-      if (s.recordType === 'summary_invalidated') continue;
-      if (typeof s.summaryId !== 'string') continue;
+    const invalidReasonById = new Map();
+    const depsById = new Map();
 
-      let invalidReason = null;
-      if (explicitlyInvalidated.has(s.summaryId)) {
-        invalidReason = 'explicitly_invalidated';
+    // Pass 1: direct invalidation + strict dependency syntax validation (fail-closed)
+    for (const s of summaryRecords) {
+      const id = s.summaryId;
+      let directReason = null;
+
+      if (explicitlyInvalidated.has(id)) {
+        directReason = 'explicitly_invalidated';
       } else if (Array.isArray(s.provenance?.turnIds) && s.provenance.turnIds.length > 0) {
         const coversMissingOrSuperseded = s.provenance.turnIds.some(
           (tid) => supersededIds.has(tid) || !activeTurnIds.has(tid)
         );
         if (coversMissingOrSuperseded) {
-          invalidReason = 'covers_superseded_turn';
+          directReason = 'covers_superseded_turn';
         }
       } else if (Number.isInteger(s.coveredSeqRange?.endSeq) && s.coveredSeqRange.endSeq > 0) {
         const endSeq = s.coveredSeqRange.endSeq;
         if (supersededTurnSeqs.some((seq) => seq <= endSeq)) {
-          invalidReason = 'legacy_range_superseded';
+          directReason = 'legacy_range_superseded';
         }
       }
 
-      if (invalidReason) {
-        invalidatedSummaries.push({ ...s, invalidReason });
+      // Dependency validation: undefined/omitted is treated as [] for legacy M5/M5.5 compatibility.
+      const rawDeps = s.provenance?.dependsOnSummaryIds;
+      const deps = [];
+      if (rawDeps !== undefined) {
+        if (!Array.isArray(rawDeps)) {
+          directReason = directReason || 'malformed_dependency';
+        } else {
+          const seen = new Set();
+          for (const depId of rawDeps) {
+            if (typeof depId !== 'string' || depId.trim().length === 0) {
+              directReason = directReason || 'malformed_dependency';
+              break;
+            }
+            if (depId === id) {
+              directReason = directReason || 'self_dependency';
+              break;
+            }
+            if (seen.has(depId)) {
+              directReason = directReason || 'duplicate_dependency';
+              break;
+            }
+            if (!summaryById.has(depId)) {
+              directReason = directReason || 'unknown_dependency';
+              break;
+            }
+            seen.add(depId);
+            deps.push(depId);
+          }
+        }
+      }
+
+      depsById.set(id, deps);
+      if (directReason) {
+        invalidReasonById.set(id, directReason);
+      }
+    }
+
+    // Pass 2: cycle detection (3-color DFS; any node in or leading to a cycle fails closed)
+    const color = new Map(); // 0=unvisited, 1=visiting, 2=done
+    const hasCycle = new Map();
+    const visit = (id) => {
+      const c = color.get(id) || 0;
+      if (c === 1) return true;
+      if (c === 2) return hasCycle.get(id) === true;
+      color.set(id, 1);
+      const deps = depsById.get(id) || [];
+      let cyclic = false;
+      for (const depId of deps) {
+        if (visit(depId)) {
+          cyclic = true;
+        }
+      }
+      color.set(id, 2);
+      hasCycle.set(id, cyclic);
+      if (cyclic && !invalidReasonById.has(id)) {
+        invalidReasonById.set(id, 'circular_dependency');
+      }
+      return cyclic;
+    };
+    for (const s of summaryRecords) {
+      visit(s.summaryId);
+    }
+
+    // Pass 3: deterministic fixed-point transitive invalidation across arbitrary depth
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of summaryRecords) {
+        const id = s.summaryId;
+        if (invalidReasonById.has(id)) continue;
+        const deps = depsById.get(id) || [];
+        if (deps.some((depId) => invalidReasonById.has(depId))) {
+          invalidReasonById.set(id, 'dependency_invalidated');
+          changed = true;
+        }
+      }
+    }
+
+    const validSummaries = [];
+    const invalidatedSummaries = [];
+    for (const s of summaryRecords) {
+      const reason = invalidReasonById.get(s.summaryId);
+      if (reason) {
+        invalidatedSummaries.push({ ...s, invalidReason: reason });
       } else {
         validSummaries.push(s);
       }
     }
 
     return { validSummaries, invalidatedSummaries, summaryInvalidations };
+  }
+
+  /**
+   * Expand a seed set of summary IDs to include every summary that transitively depends on them.
+   * Safe against cycles and missing dependency fields.
+   */
+  collectTransitiveDependents(summaries, seedIds) {
+    const invalidSet = new Set(Array.isArray(seedIds) ? seedIds : [...(seedIds || [])]);
+    const records = Array.isArray(summaries) ? summaries : [];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of records) {
+        if (!s || typeof s.summaryId !== 'string' || invalidSet.has(s.summaryId)) continue;
+        const deps = s.provenance?.dependsOnSummaryIds;
+        if (Array.isArray(deps) && deps.some((depId) => invalidSet.has(depId))) {
+          invalidSet.add(s.summaryId);
+          changed = true;
+        }
+      }
+    }
+    return records
+      .filter((s) => s && typeof s.summaryId === 'string' && invalidSet.has(s.summaryId))
+      .map((s) => s.summaryId);
   }
 
   /**

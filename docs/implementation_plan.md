@@ -15,7 +15,8 @@
 | **M4.2** | Custom Anthropic Messages-compatible endpoint, local Ollama & OpenAI-compatible providers, searchable model discovery (`1.2.0`) | `cc7b67a` |
 | **M4.2.1** | Request-scoped DNS-pinned `providers/safe-http.js` SSRF hardening & Anthropic connectivity semantics | `c6cfa1a` |
 | **M5.0–M5.4** | Task-neutral `executeStructured()`, document excerpts, persistent story sessions (`turns.jsonl`/`summaries.jsonl`), `SAY`/`DO`/`EVENT`/`FREEFORM`, `#gameplay` UI, continuity summarization, composer fix | `0119226`, `ba1548c`, `35b254c`, `50a8425`, `e0d7e3b`, `baa98eb` |
-| **M5.5** | Narrative integrity hotfix: exact `S(n-1)` regeneration rollback, single-record `replacesTurnId` commit, continuity summary invalidation, `historyRevision` concurrency guards, `CharactersStore` shallow-copy fix, legacy recovery | *(current branch)* |
+| **M5.5** | Narrative integrity hotfix: exact `S(n-1)` regeneration rollback, single-record `replacesTurnId` commit, continuity summary invalidation, `historyRevision` concurrency guards, `CharactersStore` shallow-copy fix, legacy recovery | `85f0765`, `a82aab5`, `9768cc0` |
+| **M5.5.1** | Summary dependency integrity hotfix: `provenance.dependsOnSummaryIds`, transitive invalidation, fail-closed cycle/malformed checks, Phase 2 `409 SUMMARY_SNAPSHOT_STALE` snapshot guard | *(current branch)* |
 
 ## M5.5 Architectural Changes
 1. **Deterministic State Reconstruction (`sessions/schema.js`):** Added `reconstructStateFromHistory()` replaying immutable `session.json` baseline + ordered active `turn` and `state_correction` records; added `historyRevision` and `activeLastTurnId` to state and metadata.
