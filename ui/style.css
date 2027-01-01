@@ -1,6 +1,7 @@
 /* Gargantuan — Literary Story Desk (Warm Paper Light & Soft Charcoal Dark) */
 
 :root {
+  color-scheme: light;
   --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -19,10 +20,14 @@
   --brass: #8c6229;
   --danger: #99322c;
   --user-bg: #ebe5d9;
+  --scrollbar-track: #f0ebe2;
+  --scrollbar-thumb: #c9bfb0;
+  --scrollbar-thumb-hover: #aea291;
   --shadow: 0 8px 30px rgba(32, 28, 23, 0.14);
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #16171a;
   --bg-sidebar: #111215;
   --surface: #1e2024;
@@ -37,10 +42,36 @@
   --brass: #d4a96a;
   --danger: #e47c74;
   --user-bg: #252830;
+  --scrollbar-track: #16171a;
+  --scrollbar-thumb: #353944;
+  --scrollbar-thumb-hover: #4b5161;
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
 }
 
-*, *::before, *::after { box-sizing: border-box; }
+*, *::before, *::after {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
 
 html, body {
   margin: 0;
@@ -65,6 +96,11 @@ html, body {
   grid-template-columns: 276px 1fr;
   height: 100dvh;
   overflow: hidden;
+  transition: grid-template-columns 180ms ease;
+}
+
+.shell.sidebar-collapsed {
+  grid-template-columns: 0 1fr;
 }
 
 /* Sidebar */
@@ -75,6 +111,23 @@ html, body {
   border-right: 1px solid var(--border);
   min-height: 0;
   overflow: hidden;
+}
+
+.shell.sidebar-collapsed .sidebar {
+  border-right: none;
+  visibility: hidden;
+}
+
+.sidebar-close-btn {
+  margin-left: auto;
+}
+
+.icon-btn.sidebar-open-btn {
+  display: none;
+}
+
+.shell.sidebar-collapsed .icon-btn.sidebar-open-btn {
+  display: inline-grid;
 }
 
 .brand {
@@ -1023,20 +1076,33 @@ html, body {
 
 /* Responsive mobile layout */
 @media (max-width: 800px) {
-  .shell { grid-template-columns: 1fr; }
-  .mobile-only { display: inline-grid; }
+  .shell,
+  .shell.sidebar-collapsed {
+    grid-template-columns: 1fr;
+  }
 
-  .sidebar {
+  .icon-btn.sidebar-open-btn {
+    display: inline-grid;
+  }
+
+  .sidebar,
+  .shell.sidebar-collapsed .sidebar {
     position: fixed;
     inset: 0 auto 0 0;
     width: min(296px, 85vw);
     z-index: 20;
+    visibility: visible;
+    border-right: 1px solid var(--border);
     transform: translateX(-100%);
     transition: transform 180ms ease;
     box-shadow: var(--shadow);
   }
 
-  .sidebar.open { transform: translateX(0); }
+  .sidebar.open,
+  .shell.sidebar-collapsed .sidebar.open {
+    transform: translateX(0);
+  }
+
   .backdrop.open { display: block; }
 
   .message-meta { opacity: 1; }
