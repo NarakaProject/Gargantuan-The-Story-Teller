@@ -715,32 +715,42 @@ function renderHomeView(chat) {
 function renderWorldOverview(chat, world) {
   $('topbar-world').textContent = t('yourWorlds');
   $('topbar-title').textContent = world.title;
+  chat.classList.add('is-world-overview');
 
-  const wrap = document.createElement('div');
-  wrap.className = 'overview-container';
+  const stage = document.createElement('div');
+  stage.className = 'world-stage';
 
-  const header = document.createElement('div');
-  header.className = 'overview-header';
+  // Full-bleed atmospheric banner backdrop (adapts dynamically with/without sidebar)
+  const backdrop = document.createElement('div');
+  backdrop.className = 'world-backdrop';
   const heroUrl = bannerUrlFor(world);
   if (heroUrl) {
-    const hero = document.createElement('div');
-    hero.className = 'world-hero-banner';
     const img = document.createElement('img');
     img.src = heroUrl;
     img.alt = world.title;
-    img.addEventListener('error', () => hero.remove(), { once: true });
-    hero.appendChild(img);
-    header.appendChild(hero);
+    img.addEventListener('error', () => img.remove(), { once: true });
+    backdrop.appendChild(img);
   }
-  const row = document.createElement('div');
-  row.className = 'overview-header-row';
+  const scrim = document.createElement('div');
+  scrim.className = 'world-backdrop-scrim';
+  backdrop.appendChild(scrim);
+  stage.appendChild(backdrop);
+
+  // Floating translucent editorial sheet
+  const sheet = document.createElement('div');
+  sheet.className = 'world-sheet';
+
+  const head = document.createElement('div');
+  head.className = 'world-sheet-head';
+
   const titleRow = document.createElement('div');
-  titleRow.className = 'overview-title-row';
+  titleRow.className = 'world-sheet-title-row';
   const h2 = document.createElement('h2');
   h2.textContent = world.title;
   titleRow.append(h2, makeLoreBadge(world));
+
   const actions = document.createElement('div');
-  actions.className = 'overview-actions';
+  actions.className = 'world-sheet-actions';
   const newStoryBtn = document.createElement('button');
   newStoryBtn.type = 'button';
   newStoryBtn.className = 'btn btn-primary';
@@ -759,14 +769,13 @@ function renderWorldOverview(chat, world) {
     window.location.href = `/api/worlds/${encodeURIComponent(world.id)}/export`;
   });
   actions.append(newStoryBtn, editWorldBtn, exportWorldBtn);
-  row.append(titleRow, actions);
-  header.appendChild(row);
+  head.append(titleRow, actions);
 
   // Brief player-facing description (never leak raw lore rules here)
   const brief = String(world.description || '').trim();
   const isSavedError = looksLikeAiErrorText(brief);
 
-  const makeOverviewGenBtn = (labelKey = 'regenBtn') => {
+  const makeOverviewGenBtn = (labelKey = 'regenDescBtn') => {
     const genBtn = document.createElement('button');
     genBtn.type = 'button';
     genBtn.className = 'btn btn-sm';
@@ -814,45 +823,99 @@ function renderWorldOverview(chat, world) {
     descActions.className = 'overview-desc-actions';
     descActions.append(makeOverviewGenBtn('regenDescBtn'));
     descRow.append(descEl, descActions);
-    header.appendChild(descRow);
+    head.appendChild(descRow);
   } else {
     const emptyBar = document.createElement('div');
     emptyBar.className = isSavedError ? 'overview-desc-empty warn' : 'overview-desc-empty';
     const msgSpan = document.createElement('span');
     msgSpan.textContent = isSavedError ? t('descSavedErrorWarning') : t('noDescYet');
     emptyBar.append(msgSpan, makeOverviewGenBtn(isSavedError ? 'retryBtn' : 'generateDescBtn'), makeWriteDescBtn());
-    header.appendChild(emptyBar);
+    head.appendChild(emptyBar);
   }
-  wrap.appendChild(header);
+  sheet.appendChild(head);
 
-  // Lore preview
+  // Rich Lore Notes card with interactive doc tabs + rendered Markdown preview
   const docs = Array.isArray(world.docs) && world.docs.length > 0
     ? world.docs
-    : (world.lore ? [{ title: 'World-Building Bible', content: world.lore }] : []);
+    : (world.lore ? [{ id: 'doc_main', title: 'World-Building Bible', content: world.lore }] : []);
+  const usingCompressed = world.loreMode === 'compressed' && world.compressedLore?.trim();
+  const previewEntries = [];
+  if (usingCompressed) {
+    previewEntries.push({ label: t('loreBadgeCompressed'), content: world.compressedLore });
+  }
+  for (const d of docs) {
+    if (d && String(d.content || '').trim()) {
+      previewEntries.push({ label: d.title?.trim() || 'Notes', content: d.content });
+    }
+  }
+  if (previewEntries.length === 0) {
+    previewEntries.push({ label: t('loreSummaryHeading'), content: '' });
+  }
+
   const loreSec = document.createElement('div');
   loreSec.className = 'overview-section';
   const loreTitle = document.createElement('h3');
   loreTitle.className = 'overview-section-title';
   loreTitle.textContent = t('loreSummaryHeading');
-  const loreBox = document.createElement('div');
-  loreBox.className = 'lore-preview-box';
-  const modeMeta = document.createElement('div');
-  modeMeta.className = 'overview-meta';
-  const usingCompressed = world.loreMode === 'compressed' && world.compressedLore?.trim();
-  const docNames = docs.map((d) => d.title?.trim()).filter(Boolean).join(' · ');
-  modeMeta.textContent = [
-    usingCompressed ? t('activeLoreCompressed') : t('activeLoreFull'),
-    docNames
-  ].filter(Boolean).join(' — ');
-  const snippet = document.createElement('p');
-  snippet.className = 'lore-preview-snippet';
-  const previewSource = usingCompressed
-    ? world.compressedLore
-    : docs.map((d) => d.content || '').join('\n\n');
-  snippet.textContent = previewSource.trim() || t('noLoreYet');
-  loreBox.append(modeMeta, snippet);
-  loreSec.append(loreTitle, loreBox);
-  wrap.appendChild(loreSec);
+
+  const loreCard = document.createElement('div');
+  loreCard.className = 'lore-card';
+  const loreHead = document.createElement('div');
+  loreHead.className = 'lore-card-head';
+  const loreTabs = document.createElement('div');
+  loreTabs.className = 'lore-card-tabs';
+
+  const loreBody = document.createElement('div');
+  loreBody.className = 'lore-card-body';
+
+  let activeLoreIdx = 0;
+  const renderActiveLorePreview = () => {
+    const entry = previewEntries[activeLoreIdx] || previewEntries[0];
+    if (entry.content?.trim()) {
+      renderMarkdown(loreBody, entry.content.slice(0, 2200));
+    } else {
+      loreBody.textContent = t('noLoreYet');
+    }
+    [...loreTabs.children].forEach((b, i) => b.classList.toggle('active', i === activeLoreIdx));
+  };
+
+  previewEntries.forEach((entry, idx) => {
+    const tabBtn = document.createElement('button');
+    tabBtn.type = 'button';
+    tabBtn.className = idx === 0 ? 'lore-card-tab active' : 'lore-card-tab';
+    tabBtn.textContent = entry.label;
+    tabBtn.title = entry.label;
+    tabBtn.addEventListener('click', () => {
+      activeLoreIdx = idx;
+      renderActiveLorePreview();
+    });
+    loreTabs.appendChild(tabBtn);
+  });
+
+  const loreActions = document.createElement('div');
+  loreActions.className = 'lore-card-actions';
+  const viewAllBtn = document.createElement('button');
+  viewAllBtn.type = 'button';
+  viewAllBtn.className = 'btn btn-sm';
+  viewAllBtn.textContent = t('viewAll');
+  viewAllBtn.addEventListener('click', () => openWorldModal(world));
+  const copyLoreBtn = document.createElement('button');
+  copyLoreBtn.type = 'button';
+  copyLoreBtn.className = 'btn btn-sm';
+  copyLoreBtn.textContent = t('copy');
+  copyLoreBtn.addEventListener('click', () => {
+    const entry = previewEntries[activeLoreIdx];
+    if (entry?.content) {
+      navigator.clipboard?.writeText(entry.content).then(() => toast(t('copied')));
+    }
+  });
+  loreActions.append(viewAllBtn, copyLoreBtn);
+  loreHead.append(loreTabs, loreActions);
+  loreCard.append(loreHead, loreBody);
+  renderActiveLorePreview();
+
+  loreSec.append(loreTitle, loreCard);
+  sheet.appendChild(loreSec);
 
   // Quick Start presets
   const presets = Array.isArray(world.presets) ? world.presets : [];
@@ -863,23 +926,30 @@ function renderWorldOverview(chat, world) {
     pTitle.className = 'overview-section-title';
     pTitle.textContent = t('quickStarts');
     const grid = document.createElement('div');
-    grid.className = 'overview-grid';
+    grid.className = 'showcase-grid';
     for (const preset of presets) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'overview-card';
+      card.className = 'showcase-card';
+      const cBody = document.createElement('div');
+      cBody.className = 'showcase-card-body';
       const ct = document.createElement('span');
-      ct.className = 'overview-card-title';
+      ct.className = 'showcase-card-title';
       ct.textContent = preset.title;
       const cs = document.createElement('span');
-      cs.className = 'overview-card-sub';
+      cs.className = 'showcase-card-sub';
       cs.textContent = preset.premise || preset.characterName || '';
-      card.append(ct, cs);
+      cBody.append(ct, cs);
+      const chev = document.createElement('span');
+      chev.className = 'showcase-card-chevron';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.textContent = '›';
+      card.append(cBody, chev);
       card.addEventListener('click', () => startSessionFromPreset(world.id, preset));
       grid.appendChild(card);
     }
     pSec.append(pTitle, grid);
-    wrap.appendChild(pSec);
+    sheet.appendChild(pSec);
   }
 
   // Existing stories in this world
@@ -905,33 +975,44 @@ function renderWorldOverview(chat, world) {
     sSec.appendChild(emptyP);
   } else {
     const sGrid = document.createElement('div');
-    sGrid.className = 'overview-grid';
+    sGrid.className = 'showcase-grid';
     for (const s of worldSessions) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'overview-card';
+      card.className = 'showcase-card';
+      const cBody = document.createElement('div');
+      cBody.className = 'showcase-card-body';
       const ct = document.createElement('span');
-      ct.className = 'overview-card-title';
+      ct.className = 'showcase-card-title';
       ct.textContent = s.title;
-      const cm = document.createElement('span');
-      cm.className = 'overview-meta';
-      cm.textContent = s.characterName || '';
-      card.append(ct);
-      if (s.characterName) card.appendChild(cm);
+      cBody.appendChild(ct);
+      if (s.characterName) {
+        const cm = document.createElement('span');
+        cm.className = 'overview-meta';
+        cm.textContent = s.characterName;
+        cBody.appendChild(cm);
+      }
+      const chev = document.createElement('span');
+      chev.className = 'showcase-card-chevron';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.textContent = '›';
+      card.append(cBody, chev);
       card.addEventListener('click', () => loadSession(s.id));
       sGrid.appendChild(card);
     }
     sSec.appendChild(sGrid);
   }
-  wrap.appendChild(sSec);
+  sheet.appendChild(sSec);
 
-  chat.replaceChildren(wrap);
+  stage.appendChild(sheet);
+  chat.replaceChildren(stage);
 }
 
 function renderMain() {
   const chat = $('chat-area');
   const composer = $('composer');
   const session = state.activeSession;
+  chat.classList.remove('is-world-overview');
 
   const hasSession = Boolean(session);
   $('open-summary-btn').classList.toggle('hidden', !hasSession);
