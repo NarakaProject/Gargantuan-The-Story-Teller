@@ -316,11 +316,11 @@
 
           <label class="field">
             <span data-i18n="model">Model</span>
-            <div class="input-with-btn">
+            <div class="input-with-btn" id="ai-model-row">
               <input type="text" id="ai-model-input" placeholder="e.g. llama-3.3-70b-versatile" />
-              <button type="button" class="btn btn-ghost" id="fetch-models-btn" data-i18n="fetchModels">List Models</button>
+              <select id="ai-models-select" class="hidden"></select>
+              <button type="button" class="btn btn-sm" id="fetch-models-btn" data-i18n="fetchModels">List Models</button>
             </div>
-            <select id="ai-models-select" class="hidden"></select>
           </label>
 
           <label class="field" id="ai-baseurl-field">
@@ -328,7 +328,7 @@
             <input type="url" id="ai-baseurl-input" placeholder="https://api.openai.com/v1" />
           </label>
 
-          <label class="field">
+          <label class="field" id="ai-keys-field">
             <span data-i18n="apiKeys">API Keys (one per line)</span>
             <div class="saved-keys-bar hidden" id="ai-saved-keys-bar">
               <span class="saved-keys-text" id="ai-saved-keys-text"></span>
@@ -341,6 +341,37 @@
               placeholder="Leave blank to keep saved keys, or paste new keys to replace (raw or Label | key)."
             ></textarea>
           </label>
+
+          <div class="field hidden" id="dp-cookies-field">
+            <span data-i18n="dpCookiesLabel">Gemini Cookies (Optional, shared across all 3 providers)</span>
+            <div class="saved-keys-bar" id="dp-cookies-bar">
+              <span class="saved-keys-text" id="dp-cookies-status">Anonymous mode</span>
+              <button type="button" class="btn btn-sm hidden" id="dp-clear-cookies-btn" data-i18n="dpClearCookies">Clear</button>
+            </div>
+            <textarea
+              id="dp-cookies-input"
+              rows="3"
+              class="mono"
+              placeholder="Paste Cookie header string, Cookie-Editor JSON array, or JSON object from gemini.google.com..."
+            ></textarea>
+            <div class="dp-cookies-actions">
+              <button type="button" class="btn btn-sm" id="dp-save-cookies-btn" data-i18n="dpSaveCookies">Save Cookies</button>
+              <span class="field-hint hidden" id="dp-cookies-msg" role="status"></span>
+            </div>
+            <details class="dp-guide">
+              <summary data-i18n="dpCookiesGuideTitle">What is this and how do I get it?</summary>
+              <div class="dp-guide-body">
+                <p data-i18n="dpCookiesGuideIntro">Cookies let all three default providers use your signed-in Google Gemini account instead of anonymous access. This gives access to your account models and more stable replies. Cookies stay locally on your computer inside data/ and service/.</p>
+                <ol>
+                  <li data-i18n="dpCookiesStep1">Open gemini.google.com and sign in to your Google account.</li>
+                  <li data-i18n="dpCookiesStep2">Press F12 (or Cmd+Option+I on Mac) to open DevTools, open the Network tab, and refresh once.</li>
+                  <li data-i18n="dpCookiesStep3">Click any gemini.google.com request, copy the full Cookie header value (or export JSON with a Cookie-Editor extension).</li>
+                  <li data-i18n="dpCookiesStep4">Paste it above and click Save Cookies. Gargantuan syncs it automatically to gemini-web2api-go, gemini-web2api (Python), and Gemini-API.</li>
+                </ol>
+                <p class="dp-guide-meta" data-i18n="dpCookiesNeeded">Recommended keys: __Secure-1PSID, __Secure-1PSIDTS, and SAPISID.</p>
+              </div>
+            </details>
+          </div>
 
           <div class="ai-options-row">
             <label class="checkbox">

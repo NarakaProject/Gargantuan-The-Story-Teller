@@ -1780,7 +1780,60 @@ html, body {
   gap: 8px;
 }
 
-.input-with-btn input { flex: 1; min-width: 0; }
+.input-with-btn input,
+.input-with-btn select {
+  flex: 1;
+  min-width: 0;
+}
+
+.dp-cookies-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.dp-guide {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.dp-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+  user-select: none;
+}
+
+.dp-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  line-height: 1.5;
+}
+
+.dp-guide-body p {
+  margin: 0;
+}
+
+.dp-guide-body ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dp-guide-meta {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
 
 /* Provider tabs inside AI modal */
 .provider-tabs {

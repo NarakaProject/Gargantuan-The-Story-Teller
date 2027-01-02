@@ -108,6 +108,7 @@ class AsyncBridge:
         self.init_lock: asyncio.Lock | None = None
         self.last_error: str | None = None
         self.authenticated = False
+        self._cookies_mtime: float = -1.0
         self.thread = threading.Thread(target=self._run_loop, daemon=True)
         self.thread.start()
         self._ready.wait(timeout=5.0)
@@ -122,8 +123,20 @@ class AsyncBridge:
         if self.init_lock is None:
             self.init_lock = asyncio.Lock()
         async with self.init_lock:
-            if self.client is not None and getattr(self.client, "_running", False):
+            cur_mtime = COOKIES_PATH.stat().st_mtime if COOKIES_PATH.is_file() else 0.0
+            if (
+                self.client is not None
+                and getattr(self.client, "_running", False)
+                and cur_mtime == self._cookies_mtime
+            ):
                 return self.client
+
+            if self.client is not None:
+                try:
+                    await self.client.close()
+                except Exception:
+                    pass
+                self.client = None
 
             psid, psidts, extras = load_cookies(COOKIES_PATH)
             proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or None
@@ -133,6 +146,7 @@ class AsyncBridge:
             try:
                 await client.init(timeout=180, auto_close=False, auto_refresh=True, verbose=False)
                 self.client = client
+                self._cookies_mtime = cur_mtime
                 self.authenticated = bool(psid)
                 self.last_error = None
                 print(

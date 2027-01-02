@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { listModels, generateText, streamChat } from './lib/ai.js';
 import {
   checkDefaultProviderUpdates,
+  clearDefaultProviderCookies,
   getDefaultProviderStatus,
   getDefaultServiceApiKey,
+  saveDefaultProviderCookies,
   startBackgroundUpdateWatcher,
   startDefaultService,
   stopAllServices,
@@ -179,6 +181,13 @@ async function handleApi(req, res, url) {
   if (p === '/api/default-providers/update' && method === 'POST') {
     const { serviceId } = await readBody(req);
     return sendJson(res, 200, await updateDefaultService(serviceId));
+  }
+  if (p === '/api/default-providers/cookies' && method === 'POST') {
+    const { cookiesText } = await readBody(req);
+    return sendJson(res, 200, await saveDefaultProviderCookies(cookiesText));
+  }
+  if (p === '/api/default-providers/cookies' && method === 'DELETE') {
+    return sendJson(res, 200, await clearDefaultProviderCookies());
   }
 
   // AI helpers (reuse saved keys when client leaves keysText blank)

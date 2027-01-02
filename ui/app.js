@@ -364,6 +364,7 @@ function applyThemeAndLang() {
   });
   $('composer-input').placeholder = t('composerPlaceholder');
   $('world-desc-input').placeholder = t('worldDescPlaceholder');
+  $('dp-cookies-input').placeholder = t('dpCookiesPlaceholder');
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
   $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
   $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
@@ -1496,7 +1497,9 @@ function syncCurrentAiTabDraft() {
   if (!state.aiDraft) return;
   const p = state.aiDraft.providers[state.aiTab];
   if (!p) return;
-  p.model = $('ai-model-input').value.trim();
+  p.model = state.aiTab === 'default'
+    ? ($('ai-models-select').value || $('ai-model-input').value.trim())
+    : $('ai-model-input').value.trim();
   p.baseUrl = $('ai-baseurl-input').value.trim();
   const nextKeys = $('ai-keys-input').value;
   if (nextKeys.trim()) {
@@ -1709,6 +1712,24 @@ function renderDefaultProviderPanel() {
     updAllBtn.classList.add('hidden');
   }
   $('dp-check-btn').disabled = Boolean(st.checking);
+
+  // Unified Gemini Cookies status bar (masked metadata only; never exposes cookie values)
+  const cs = st.cookiesStatus || {};
+  const cStatusEl = $('dp-cookies-status');
+  const cClearBtn = $('dp-clear-cookies-btn');
+  if (cs.hasCookies) {
+    const flags = [
+      `1PSID ${cs.hasPsid ? '✓' : '✗'}`,
+      `1PSIDTS ${cs.hasPsidTs ? '✓' : '✗'}`,
+      `SAPISID ${cs.hasSapisid ? '✓' : '✗'}`
+    ].join(' · ');
+    cStatusEl.textContent = `✓ ${t('dpCookiesSaved')}: ${cs.cookieCount} (${flags})`;
+    cClearBtn.classList.remove('hidden');
+  } else {
+    cStatusEl.textContent = t('dpCookiesAnon');
+    cClearBtn.classList.add('hidden');
+  }
+
   $('dp-note').textContent = st.autoKeyAvailable
     ? `${t('dpAutoKeyNote')} ${t('dpRetryNote')}`
     : t('dpRetryNote');
@@ -1751,17 +1772,36 @@ function renderAiTab() {
 
   const isDefault = state.aiTab === 'default';
   $('default-provider-panel').classList.toggle('hidden', !isDefault);
-  if (isDefault) {
-    loadDefaultProviderStatus();
-  }
+  $('dp-cookies-field').classList.toggle('hidden', !isDefault);
+  $('ai-keys-field').classList.toggle('hidden', isDefault);
+  $('ai-model-input').classList.toggle('hidden', isDefault);
 
   const meta = PROVIDERS.find((x) => x.id === state.aiTab);
   const p = state.aiDraft.providers[state.aiTab];
   $('ai-model-input').value = p.model || '';
   $('ai-baseurl-input').value = p.baseUrl || meta.defaultUrl;
-  $('ai-baseurl-field').classList.toggle('hidden', !meta.needsUrl && state.aiTab !== 'anthropic');
+  $('ai-baseurl-field').classList.toggle('hidden', isDefault || (!meta.needsUrl && state.aiTab !== 'anthropic'));
   $('ai-keys-input').value = p.keysText || '';
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
+
+  const sel = $('ai-models-select');
+  if (isDefault) {
+    // Always show dropdown beside List Models on Default Provider tab
+    sel.classList.remove('hidden');
+    if (sel.options.length === 0 || (p.model && ![...sel.options].some((o) => o.value === p.model))) {
+      sel.replaceChildren();
+      const opt = document.createElement('option');
+      opt.value = p.model || 'gemini-3.6-flash';
+      opt.textContent = p.model || 'gemini-3.6-flash';
+      opt.selected = true;
+      sel.appendChild(opt);
+    } else if (p.model) {
+      sel.value = p.model;
+    }
+    loadDefaultProviderStatus();
+  } else {
+    sel.classList.add('hidden');
+  }
 
   const savedBar = $('ai-saved-keys-bar');
   const maskedList = Array.isArray(p.maskedKeys) ? p.maskedKeys : [];
@@ -1784,7 +1824,7 @@ function renderAiTab() {
 
   $('ai-set-active').checked = state.aiDraft.activeProvider === state.aiTab;
   $('ai-fallback-check').checked = state.aiDraft.fallbackEnabled !== false;
-  $('ai-models-select').classList.add('hidden');
+  if (!isDefault) $('ai-models-select').classList.add('hidden');
   $('ai-test-status').textContent = '';
   $('ai-test-status').className = 'test-status';
 }
@@ -2158,6 +2198,48 @@ $('dp-autoupdate-check').addEventListener('change', async (e) => {
   }
 });
 
+$('dp-save-cookies-btn').addEventListener('click', async () => {
+  const input = $('dp-cookies-input');
+  const msgEl = $('dp-cookies-msg');
+  const raw = input.value.trim();
+  if (!raw) {
+    msgEl.className = 'field-hint err';
+    msgEl.textContent = t('dpCookiesPlaceholder');
+    return;
+  }
+  const btn = $('dp-save-cookies-btn');
+  btn.disabled = true;
+  btn.textContent = t('dpSavingCookies');
+  msgEl.className = 'field-hint hidden';
+  try {
+    state.dpStatus = await api('/api/default-providers/cookies', 'POST', { cookiesText: raw });
+    input.value = '';
+    renderDefaultProviderPanel();
+    msgEl.className = 'field-hint ok';
+    msgEl.textContent = t('dpCookiesSynced');
+    toast(t('dpCookiesSynced'));
+  } catch (err) {
+    msgEl.className = 'field-hint err';
+    msgEl.textContent = cleanErrorText(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('dpSaveCookies');
+  }
+});
+
+$('dp-clear-cookies-btn').addEventListener('click', async () => {
+  const msgEl = $('dp-cookies-msg');
+  try {
+    state.dpStatus = await api('/api/default-providers/cookies', 'DELETE');
+    renderDefaultProviderPanel();
+    msgEl.className = 'field-hint ok';
+    msgEl.textContent = t('dpCookiesCleared');
+    toast(t('dpCookiesCleared'));
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
 $('ai-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   syncCurrentAiTabDraft();
@@ -2201,6 +2283,12 @@ $('fetch-models-btn').addEventListener('click', async () => {
       sel.appendChild(opt);
     }
     sel.classList.remove('hidden');
+    if (sel.value) {
+      $('ai-model-input').value = sel.value;
+      if (state.aiDraft?.providers?.[state.aiTab]) {
+        state.aiDraft.providers[state.aiTab].model = sel.value;
+      }
+    }
     status.textContent = `${res.models.length} models`;
   } catch (err) {
     status.className = 'test-status err';
@@ -2210,6 +2298,9 @@ $('fetch-models-btn').addEventListener('click', async () => {
 
 $('ai-models-select').addEventListener('change', (e) => {
   $('ai-model-input').value = e.target.value;
+  if (state.aiDraft?.providers?.[state.aiTab]) {
+    state.aiDraft.providers[state.aiTab].model = e.target.value;
+  }
 });
 
 $('test-ai-btn').addEventListener('click', async () => {
