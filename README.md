@@ -7,7 +7,7 @@
 **Write your world once. Play inside it chapter by chapter, right on your own computer.**
 
 <p>
-  <a href="https://github.com/NarakaProject/Gargantuan-The-Story-Teller/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/Version-v2.0.0-2c5b4e?style=flat-square" alt="Version v2.0.0" /></a>
+  <a href="https://github.com/NarakaProject/Gargantuan-The-Story-Teller/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/Version-v2.1.0-2c5b4e?style=flat-square" alt="Version v2.1.0" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22-2c5b4e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22 or newer" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-8c6229?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Dependencies-Zero-3d4450?style=flat-square" alt="Zero runtime dependencies" />

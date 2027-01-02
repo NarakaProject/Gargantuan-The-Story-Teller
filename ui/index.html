@@ -43,7 +43,7 @@
             <button type="button" class="chip-btn" id="theme-toggle-btn" aria-label="Toggle theme"></button>
             <button type="button" class="chip-btn" id="lang-toggle-btn" aria-label="Switch language"></button>
           </div>
-          <div class="sidebar-version" id="app-version" aria-label="App version">v2.0.0</div>
+          <div class="sidebar-version" id="app-version" aria-label="App version">v2.1.0</div>
         </div>
       </aside>
 
@@ -516,6 +516,42 @@
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" data-close="ai-modal" data-i18n="cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="modal modal-compact" id="confirm-modal" aria-labelledby="confirm-modal-title">
+      <div class="modal-header">
+        <h2 id="confirm-modal-title">Confirm Action</h2>
+        <button type="button" class="icon-btn" id="confirm-close-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body confirm-modal-body">
+        <div class="confirm-target hidden" id="confirm-modal-target"></div>
+        <p class="confirm-message" id="confirm-modal-message"></p>
+      </div>
+      <div class="modal-footer">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" data-i18n="cancel">Cancel</button>
+        <button type="button" class="btn btn-danger-solid" id="confirm-accept-btn">Confirm</button>
+      </div>
+    </dialog>
+
+    <dialog class="modal modal-compact" id="rename-modal" aria-labelledby="rename-modal-title">
+      <form id="rename-form">
+        <div class="modal-header">
+          <h2 id="rename-modal-title" data-i18n="renameTitle">Rename Story</h2>
+          <button type="button" class="icon-btn" id="rename-close-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span id="rename-modal-label" data-i18n="renameStoryLabel">Story Title</span>
+            <input type="text" id="rename-modal-input" maxlength="140" required />
+          </label>
+        </div>
+        <div class="modal-footer">
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost" id="rename-cancel-btn" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="rename-save-btn" data-i18n="save">Save</button>
         </div>
       </form>
     </dialog>

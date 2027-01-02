@@ -7,7 +7,7 @@
 **Tulis duniamu sekali. Mainkan bab demi bab langsung dari komputermu.**
 
 <p>
-  <a href="https://github.com/NarakaProject/Gargantuan-The-Story-Teller/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/Versi-v2.0.0-2c5b4e?style=flat-square" alt="Versi v2.0.0" /></a>
+  <a href="https://github.com/NarakaProject/Gargantuan-The-Story-Teller/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/Versi-v2.1.0-2c5b4e?style=flat-square" alt="Versi v2.1.0" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22-2c5b4e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22 atau lebih baru" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Lisensi-MIT-8c6229?style=flat-square" alt="Lisensi MIT" /></a>
   <img src="https://img.shields.io/badge/Dependensi-Nol-3d4450?style=flat-square" alt="Tanpa dependensi runtime" />
