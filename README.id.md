@@ -36,6 +36,7 @@ Gargantuan mengubah catatan dunia ceritamu menjadi kisah interaktif yang bisa di
 
 ### Dunia dan kesinambungan cerita
 - **Dokumen lore multi-catatan:** pisahkan sejarah, lokasi, faksi, dan aturan dunia ke beberapa catatan bernama di tiap dunia.
+- **Deskripsi singkat dunia:** tulis premis singkat untuk kartu dunia di beranda atau buat otomatis dengan AI dari catatan lore, sehingga aturan mentah tidak tampil di depan.
 - **Mode lore padat:** padatkan catatan panjang dengan satu klik lalu pilih antara **Lore Penuh** dan **Lore Padat** kapan saja.
 - **Preset skenario mulai cepat:** simpan pembuka cerita favorit dan mulai sesi baru dalam satu klik.
 - **Status adegan tersemat:** sematkan waktu, lokasi, dan karakter yang hadir agar narator selalu mengikuti konteks adegan aktif.

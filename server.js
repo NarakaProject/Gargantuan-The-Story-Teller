@@ -94,7 +94,7 @@ async function readBody(req) {
 }
 
 async function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const rel = pathname === '/' ? 'index.html' : (pathname === '/favicon.ico' ? 'favicon.svg' : pathname.replace(/^\/+/, ''));
   const full = path.resolve(UI_DIR, rel);
   if (!full.startsWith(UI_DIR)) {
     res.writeHead(403);
@@ -232,11 +232,72 @@ async function handleApi(req, res, url) {
     if (!exported) return sendJson(res, 404, { error: 'World not found.' });
     return sendJsonDownload(res, `${exported.world.title}-world`, exported);
   }
+  // Generate a brief, player-facing description (book-jacket premise) from lore docs
+  const worldDescribeMatch = /^\/api\/worlds\/([^/]+)\/describe$/.exec(p);
+  if ((p === '/api/worlds/describe' || worldDescribeMatch) && method === 'POST') {
+    const body = await readBody(req);
+    const settings = await getSettings();
+    if (settings.activeProvider === 'default') {
+      settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
+    }
+    const worlds = await listWorlds();
+    const savedWorld = worldDescribeMatch ? worlds.find((w) => w.id === worldDescribeMatch[1]) : null;
+    const docs = Array.isArray(body.docs) && body.docs.length > 0
+      ? body.docs
+      : (savedWorld?.docs || []);
+    const title = String(body.title || savedWorld?.title || 'Story World').trim();
+    const lang = body.lang === 'id' || settings.lang === 'id' ? 'id' : 'en';
+    const fullLore = docs
+      .filter((d) => d && String(d.content || '').trim())
+      .map((d) => `## ${String(d.title || 'Notes').trim()}\n${String(d.content).trim()}`)
+      .join('\n\n') || String(body.lore || savedWorld?.lore || '').trim();
+
+    if (!fullLore) {
+      return sendJson(res, 400, { error: 'Add some world lore before generating a description.' });
+    }
+
+    // Send a generous slice (top ~12k chars) so huge world bibles still stay fast & grounded
+    const loreExcerpt = fullLore.slice(0, 12_000);
+    const targetLang = lang === 'id' ? 'Bahasa Indonesia' : 'English';
+
+    const r = await generateText({
+      settings,
+      messages: [
+        {
+          role: 'system',
+          content: `You are a concise book-jacket copywriter for an interactive storytelling app. Write a brief, evocative premise description of this story world in ${targetLang}. Rules: exactly 1 to 2 sentences (under 45 words total). Plain text only. No headings, no markdown, no bullets, no quotation marks, no meta labels, no em dashes, and no rule dumps or spoilers. Capture only the setting, mood, and central hook so a player immediately understands what kind of world they are stepping into.`
+        },
+        {
+          role: 'user',
+          content: `World Title: ${title}\n\nNotes:\n${loreExcerpt}`
+        }
+      ]
+    });
+
+    const description = r.text
+      .trim()
+      .replace(/^["'“”]+|["'“”]+$/g, '')
+      .replace(/^#+\s*/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!description) {
+      return sendJson(res, 502, { error: 'AI returned an empty description. Try again or write one yourself.' });
+    }
+    if (worldDescribeMatch && body.persist === true && savedWorld) {
+      const updated = await saveWorld({ id: savedWorld.id, description });
+      return sendJson(res, 200, { description: updated.description, world: updated });
+    }
+    return sendJson(res, 200, { description, provider: r.provider, model: r.model });
+  }
+
   // Compress World Lore (works on saved world or unsaved draft docs from the modal)
   const worldCompressMatch = /^\/api\/worlds\/([^/]+)\/compress$/.exec(p);
   if ((p === '/api/worlds/compress' || worldCompressMatch) && method === 'POST') {
     const body = await readBody(req);
     const settings = await getSettings();
+    if (settings.activeProvider === 'default') {
+      settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
+    }
     if (settings.activeProvider === 'default') {
       settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
     }

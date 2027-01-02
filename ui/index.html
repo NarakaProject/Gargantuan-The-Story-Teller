@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Gargantuan — The Story Teller</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -114,6 +115,15 @@
           <span data-i18n="worldTitle">World Title</span>
           <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
         </label>
+
+        <div class="field">
+          <div class="field-header-row">
+            <label for="world-desc-input" data-i18n="worldDescLabel">Brief Description (shown on Home)</label>
+            <button type="button" class="btn btn-sm" id="generate-desc-btn" data-i18n="generateDescBtn">Generate with AI</button>
+          </div>
+          <textarea id="world-desc-input" rows="2" placeholder="One or two inviting sentences introducing this world..."></textarea>
+          <div class="field-hint hidden" id="world-desc-status" role="status"></div>
+        </div>
 
         <div class="field">
           <div class="field-header-row">

@@ -36,6 +36,7 @@ Gargantuan turns your world-building notes into interactive stories you can play
 
 ### Worlds and continuity
 - **Multi-document world bible:** keep history, locations, factions, and rules in separate named notes inside each world.
+- **Brief world descriptions:** write a short premise for each world card or generate one with AI from your lore notes, keeping raw rule sheets off the home screen.
 - **Compress lore toggle:** condense long notes into a tighter reference and switch between **Full Lore** and **Compressed Lore** anytime.
 - **Quick start presets:** save opening setups and launch a fresh story with one click.
 - **Pinned scene state:** lock the active time, location, and present characters into every prompt so the narrator stays grounded in the scene.

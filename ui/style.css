@@ -435,6 +435,45 @@ html, body {
   overflow: hidden;
 }
 
+.overview-card-sub.muted {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.overview-desc {
+  margin: 4px 0 0;
+  font-size: 0.96rem;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+  max-width: 68ch;
+}
+
+.overview-desc-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.field-hint {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.field-hint.ok {
+  color: var(--accent);
+}
+
+.field-hint.err {
+  color: var(--danger);
+}
+
 .overview-meta {
   font-size: 0.78rem;
   color: var(--ink-muted);

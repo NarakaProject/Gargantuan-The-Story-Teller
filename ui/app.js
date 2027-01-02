@@ -363,6 +363,7 @@ function applyThemeAndLang() {
     node.textContent = t(node.dataset.i18n);
   });
   $('composer-input').placeholder = t('composerPlaceholder');
+  $('world-desc-input').placeholder = t('worldDescPlaceholder');
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
   $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
   $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
@@ -579,7 +580,7 @@ function renderHomeView(chat) {
 
   const importWorldBtn = document.createElement('button');
   importWorldBtn.type = 'button';
-  importWorldBtn.className = 'btn btn-ghost';
+  importWorldBtn.className = 'btn';
   importWorldBtn.textContent = t('importWorld');
   importWorldBtn.addEventListener('click', () => triggerJsonImport('world'));
   actions.appendChild(importWorldBtn);
@@ -613,11 +614,11 @@ function renderHomeView(chat) {
       const count = state.sessions.filter((s) => s.worldId === w.id).length;
       const cm = document.createElement('span');
       cm.className = 'overview-meta';
-      cm.textContent = `${count} ${t('storiesLabel').toLowerCase()}`;
+      cm.textContent = `${count} ${count === 1 ? t('storySingular') : t('storyPlural')}`;
       const cs = document.createElement('span');
-      cs.className = 'overview-card-sub';
-      const firstDoc = Array.isArray(w.docs) && w.docs[0]?.content ? w.docs[0].content : (w.lore || '');
-      cs.textContent = firstDoc.trim().slice(0, 140) || t('noLoreYet');
+      const briefDesc = String(w.description || '').trim();
+      cs.className = briefDesc ? 'overview-card-sub' : 'overview-card-sub muted';
+      cs.textContent = briefDesc || t('noDescYet');
       card.append(ct, cs, cm);
       card.addEventListener('click', () => selectWorld(w.id));
       wGrid.appendChild(card);
@@ -689,7 +690,7 @@ function renderWorldOverview(chat, world) {
   editWorldBtn.addEventListener('click', () => openWorldModal(world));
   const exportWorldBtn = document.createElement('button');
   exportWorldBtn.type = 'button';
-  exportWorldBtn.className = 'btn btn-ghost';
+  exportWorldBtn.className = 'btn';
   exportWorldBtn.textContent = t('exportJson');
   exportWorldBtn.addEventListener('click', () => {
     window.location.href = `/api/worlds/${encodeURIComponent(world.id)}/export`;
@@ -697,6 +698,52 @@ function renderWorldOverview(chat, world) {
   actions.append(newStoryBtn, editWorldBtn, exportWorldBtn);
   row.append(titleRow, actions);
   header.appendChild(row);
+
+  // Brief player-facing description (never leak raw lore rules here)
+  const brief = String(world.description || '').trim();
+  if (brief) {
+    const descEl = document.createElement('p');
+    descEl.className = 'overview-desc';
+    descEl.textContent = brief;
+    header.appendChild(descEl);
+  } else {
+    const emptyBar = document.createElement('div');
+    emptyBar.className = 'overview-desc-empty';
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = t('noDescYet');
+    const genBtn = document.createElement('button');
+    genBtn.type = 'button';
+    genBtn.className = 'btn btn-sm';
+    genBtn.textContent = t('generateDescBtn');
+    genBtn.addEventListener('click', async () => {
+      genBtn.disabled = true;
+      genBtn.textContent = t('generatingDesc');
+      try {
+        const res = await api(`/api/worlds/${encodeURIComponent(world.id)}/describe`, 'POST', {
+          lang: state.settings?.lang || 'en',
+          persist: true
+        });
+        const idx = state.worlds.findIndex((x) => x.id === world.id);
+        if (idx >= 0 && res.world) state.worlds[idx] = res.world;
+        toast(t('descGeneratedToast'));
+        renderMain();
+      } catch (err) {
+        toast(err.message, true);
+        genBtn.disabled = false;
+        genBtn.textContent = t('generateDescBtn');
+      }
+    });
+    const writeBtn = document.createElement('button');
+    writeBtn.type = 'button';
+    writeBtn.className = 'btn btn-ghost btn-sm';
+    writeBtn.textContent = t('addDescBtn');
+    writeBtn.addEventListener('click', () => {
+      openWorldModal(world);
+      setTimeout(() => $('world-desc-input')?.focus(), 40);
+    });
+    emptyBar.append(msgSpan, genBtn, writeBtn);
+    header.appendChild(emptyBar);
+  }
   wrap.appendChild(header);
 
   // Lore preview
@@ -1317,6 +1364,9 @@ function openWorldModal(world) {
 
   $('world-modal-title').textContent = world ? t('editWorldTitle') : t('newWorldTitle');
   $('world-title-input').value = world?.title || '';
+  $('world-desc-input').value = world?.description || '';
+  $('world-desc-status').textContent = '';
+  $('world-desc-status').className = 'field-hint hidden';
   $('world-style-input').value = world?.style || '';
   $('world-compressed-input').value = world?.compressedLore || '';
   $('delete-world-btn').classList.toggle('hidden', !world);
@@ -1779,7 +1829,7 @@ $('import-file-input').addEventListener('change', async (e) => {
       const res = await api('/api/worlds/import', 'POST', parsed);
       state.activeSession = null;
       state.selectedWorldId = res.world.id;
-      toast(t('worldImported'));
+      toast(res.world.description?.trim() ? t('worldImported') : t('descImportHint'));
       await refreshAll();
     } else if (target.mode === 'story') {
       const res = await api('/api/sessions/import', 'POST', { worldId: target.worldId, data: parsed });
@@ -1822,6 +1872,38 @@ $('lore-mode-full-btn').addEventListener('click', () => {
 $('lore-mode-compressed-btn').addEventListener('click', () => {
   state.worldLoreMode = 'compressed';
   renderLoreMode();
+});
+
+$('generate-desc-btn').addEventListener('click', async () => {
+  syncActiveLoreDoc();
+  const statusEl = $('world-desc-status');
+  const hasLore = state.worldDocsDraft.some((d) => String(d.content || '').trim());
+  if (!hasLore) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = t('descNeedLore');
+    return;
+  }
+  const btn = $('generate-desc-btn');
+  btn.disabled = true;
+  btn.textContent = t('generatingDesc');
+  statusEl.className = 'field-hint hidden';
+  try {
+    const endpoint = state.editingWorldId ? `/api/worlds/${encodeURIComponent(state.editingWorldId)}/describe` : '/api/worlds/describe';
+    const res = await api(endpoint, 'POST', {
+      title: $('world-title-input').value.trim(),
+      docs: state.worldDocsDraft,
+      lang: state.settings?.lang || 'en'
+    });
+    $('world-desc-input').value = res.description;
+    statusEl.className = 'field-hint ok';
+    statusEl.textContent = t('descGeneratedToast');
+  } catch (err) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = cleanErrorText(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('generateDescBtn');
+  }
 });
 
 $('compress-lore-btn').addEventListener('click', async () => {
@@ -1892,6 +1974,7 @@ $('world-form').addEventListener('submit', async (e) => {
   try {
     const payload = {
       title: $('world-title-input').value.trim(),
+      description: $('world-desc-input').value.trim(),
       docs: state.worldDocsDraft,
       compressedLore: $('world-compressed-input').value,
       loreMode: state.worldLoreMode,
