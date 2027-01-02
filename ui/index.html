@@ -113,7 +113,7 @@
       </main>
     </div>
 
-    <!-- World Editor Modal -->
+    <!-- World Editor Modal (3 focused tabs: Overview & Banner | Lore & Context | Scenario Presets) -->
     <dialog class="modal modal-xl" id="world-modal">
       <form class="modal-form" id="world-form">
         <div class="modal-header">
@@ -121,85 +121,113 @@
           <button type="button" class="icon-btn" data-close="world-modal">✕</button>
         </div>
 
-        <div class="modal-body">
-          <div class="world-modal-grid">
-            <div class="world-col">
-              <label class="field">
-                <span data-i18n="worldTitle">World Title</span>
-                <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
-              </label>
+        <div class="world-editor-tabs" role="tablist" id="world-editor-tabs">
+          <button type="button" class="provider-tab" role="tab" data-world-tab="overview" aria-selected="true" data-i18n="wTabOverview">Overview &amp; Banner</button>
+          <button type="button" class="provider-tab" role="tab" data-world-tab="lore" aria-selected="false" data-i18n="wTabLore">Lore &amp; Context</button>
+          <button type="button" class="provider-tab" role="tab" data-world-tab="presets" aria-selected="false" id="world-tab-presets-btn">Scenario Presets</button>
+        </div>
 
-              <div class="field">
-                <div class="field-header-row">
-                  <label for="world-desc-input" data-i18n="worldDescLabel">Brief Description (shown on Home)</label>
-                  <button type="button" class="btn btn-sm" id="generate-desc-btn" data-i18n="generateDescBtn">Generate with AI</button>
-                </div>
-                <textarea id="world-desc-input" rows="3" placeholder="One or two inviting sentences introducing this world..."></textarea>
-                <div class="field-hint hidden" id="world-desc-status" role="status"></div>
-              </div>
+        <div class="modal-body world-modal-body">
+          <!-- Tab 1: Overview & Banner -->
+          <div class="world-tab-pane" data-world-pane="overview">
+            <div class="world-modal-grid">
+              <div class="world-col">
+                <label class="field">
+                  <span data-i18n="worldTitle">World Title</span>
+                  <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
+                  <span class="field-helper" data-i18n="worldTitleHelp">Shown in the sidebar, Home cards, and story header.</span>
+                </label>
 
-              <div class="field" id="world-banner-field">
-                <div class="field-header-row">
-                  <span data-i18n="worldBannerTitle">World Banner</span>
-                  <button type="button" class="btn btn-sm" id="gen-banner-prompt-btn" data-i18n="genBannerPromptBtn">Generate Prompt from Lore</button>
-                </div>
-                <div class="banner-preview-frame" id="world-banner-preview"></div>
-                <textarea
-                  id="world-banner-prompt-input"
-                  rows="3"
-                  placeholder="Describe the world scenery, lighting, weather, and art style in English..."
-                ></textarea>
-                <div class="banner-actions-row">
-                  <button type="button" class="btn btn-primary btn-sm" id="gen-banner-btn" data-i18n="genBannerBtn">Generate Banner</button>
-                  <button type="button" class="btn btn-sm hidden" id="remove-banner-btn" data-i18n="removeBannerBtn">Remove Banner</button>
-                  <span class="field-hint hidden" id="world-banner-status" role="status"></span>
-                </div>
-              </div>
-
-              <label class="field">
-                <span data-i18n="worldStyle">Narrator Style / Rules (optional)</span>
-                <textarea id="world-style-input" rows="3" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
-              </label>
-            </div>
-
-            <div class="world-col">
-              <div class="field">
-                <div class="field-header-row">
-                  <span data-i18n="loreDocs">Lore Documents</span>
-                  <button type="button" class="btn btn-sm" id="add-lore-doc-btn" data-i18n="addDoc">+ Add Note</button>
-                </div>
-                <div class="doc-tabs" id="world-doc-tabs"></div>
-                <div class="doc-editor">
-                  <div class="input-with-btn">
-                    <input type="text" id="world-doc-title-input" placeholder="Document title" />
-                    <button type="button" class="btn btn-sm" id="delete-lore-doc-btn" data-i18n="delete">Delete</button>
+                <div class="field">
+                  <div class="field-header-row">
+                    <label for="world-desc-input" data-i18n="worldDescLabel">Brief Description</label>
+                    <button type="button" class="btn btn-sm" id="generate-desc-btn" data-i18n="generateDescBtn">Generate with AI</button>
                   </div>
-                  <textarea id="world-doc-content-input" rows="11" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
+                  <textarea id="world-desc-input" rows="4" placeholder="One or two inviting sentences introducing this world..."></textarea>
+                  <span class="field-helper" data-i18n="worldDescHelp">A short teaser displayed on Home and World Overview (keep it spoiler-free).</span>
+                  <div class="field-hint hidden" id="world-desc-status" role="status"></div>
                 </div>
-              </div>
 
-              <div class="lore-compress-box">
-                <div class="field-header-row">
-                  <div class="mode-pills" role="group">
-                    <button type="button" class="pill-btn" id="lore-mode-full-btn" data-i18n="loreModeFull">Full Lore</button>
-                    <button type="button" class="pill-btn" id="lore-mode-compressed-btn" data-i18n="loreModeCompressed">Compressed Lore</button>
-                  </div>
-                  <button type="button" class="btn btn-sm" id="compress-lore-btn" data-i18n="compressLore">Compress Lore</button>
-                </div>
-                <label class="field hidden" id="compressed-lore-wrap">
-                  <span data-i18n="compressedLoreLabel">Compressed Lore (used when selected)</span>
-                  <textarea id="world-compressed-input" rows="6"></textarea>
+                <label class="field">
+                  <span data-i18n="worldStyle">Narrator Style &amp; Rules (optional)</span>
+                  <textarea id="world-style-input" rows="4" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
+                  <span class="field-helper" data-i18n="worldStyleHelp">Guides tone, pacing, perspective, and boundaries for the AI narrator.</span>
                 </label>
               </div>
 
-              <div class="field">
-                <div class="field-header-row">
-                  <span data-i18n="presetsLabel">Scenario Presets</span>
-                  <button type="button" class="btn btn-sm" id="add-preset-btn" data-i18n="addPreset">+ Add Preset</button>
+              <div class="world-col">
+                <div class="field" id="world-banner-field">
+                  <div class="field-header-row">
+                    <span data-i18n="worldBannerTitle">World Banner</span>
+                    <button type="button" class="btn btn-sm" id="gen-banner-prompt-btn" data-i18n="genBannerPromptBtn">Generate Prompt from Lore</button>
+                  </div>
+                  <div class="banner-preview-frame" id="world-banner-preview"></div>
+                  <textarea
+                    id="world-banner-prompt-input"
+                    rows="4"
+                    placeholder="Describe the world scenery, lighting, weather, and art style in English..."
+                  ></textarea>
+                  <div class="banner-actions-row">
+                    <button type="button" class="btn btn-primary btn-sm" id="gen-banner-btn" data-i18n="genBannerBtn">Generate Banner</button>
+                    <button type="button" class="btn btn-sm hidden" id="remove-banner-btn" data-i18n="removeBannerBtn">Remove Banner</button>
+                    <span class="field-hint hidden" id="world-banner-status" role="status"></span>
+                  </div>
+                  <span class="field-helper" data-i18n="worldBannerHelp">Saved locally inside data/assets/worlds/ and used on Home cards and the world page.</span>
                 </div>
-                <div class="presets-editor" id="world-presets-editor"></div>
               </div>
             </div>
+          </div>
+
+          <!-- Tab 2: Lore & Context -->
+          <div class="world-tab-pane hidden" data-world-pane="lore">
+            <div class="world-lore-grid">
+              <div class="world-col">
+                <div class="field">
+                  <div class="field-header-row">
+                    <span data-i18n="loreDocs">Lore Documents</span>
+                    <button type="button" class="btn btn-sm" id="add-lore-doc-btn" data-i18n="addDoc">+ Add Note</button>
+                  </div>
+                  <span class="field-helper" data-i18n="loreDocsHelp">Organize history, locations, characters, and rules in separate named notes.</span>
+                  <div class="doc-tabs" id="world-doc-tabs"></div>
+                  <div class="doc-editor">
+                    <div class="input-with-btn">
+                      <input type="text" id="world-doc-title-input" placeholder="Document title" />
+                      <button type="button" class="btn btn-sm" id="delete-lore-doc-btn" data-i18n="delete">Delete</button>
+                    </div>
+                    <textarea id="world-doc-content-input" rows="15" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
+                  </div>
+                </div>
+              </div>
+
+              <div class="world-col">
+                <div class="lore-compress-box">
+                  <div class="field-header-row">
+                    <div class="mode-pills" role="group">
+                      <button type="button" class="pill-btn" id="lore-mode-full-btn" data-i18n="loreModeFull">Full Lore</button>
+                      <button type="button" class="pill-btn" id="lore-mode-compressed-btn" data-i18n="loreModeCompressed">Compressed Lore</button>
+                    </div>
+                    <button type="button" class="btn btn-sm" id="compress-lore-btn" data-i18n="compressLore">Compress Lore</button>
+                  </div>
+                  <span class="field-helper" data-i18n="loreModeHelp">Choose whether the narrator reads every full note or the compact summary below (faster &amp; saves tokens).</span>
+                  <label class="field" id="compressed-lore-wrap">
+                    <span data-i18n="compressedLoreLabel">Compressed Lore</span>
+                    <textarea id="world-compressed-input" rows="14" placeholder="Click Compress Lore to generate a tight reference, or paste your own..."></textarea>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Scenario Presets -->
+          <div class="world-tab-pane hidden" data-world-pane="presets">
+            <div class="presets-tab-head">
+              <div>
+                <h3 class="presets-tab-title" data-i18n="presetsLabel">Scenario Presets</h3>
+                <p class="field-helper" data-i18n="presetsHelp">Ready-to-play openings shown as Quick Start cards on the World Overview and New Story window.</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="add-preset-btn" data-i18n="addPreset">+ Add Preset</button>
+            </div>
+            <div class="presets-editor-grid" id="world-presets-editor"></div>
           </div>
         </div>
 

@@ -61,6 +61,7 @@ const state = {
   worldDocIdx: 0,
   worldLoreMode: 'full',
   worldPresetsDraft: [],
+  worldEditorTab: 'overview',
   newStoryWorldId: null,
   editingMsgId: null,
   aiTab: 'groq',
@@ -426,6 +427,7 @@ function applyThemeAndLang() {
   $('ai-status-dot').className = isAiReady() ? 'dot ready' : 'dot';
   $('model-pill-btn')?.setAttribute('title', t('switchModel'));
   $('brand-home-btn')?.setAttribute('title', t('home'));
+  updateWorldPresetTabLabel();
   updateModelPill();
 }
 
@@ -936,7 +938,10 @@ function renderWorldOverview(chat, world) {
   viewAllBtn.type = 'button';
   viewAllBtn.className = 'btn btn-sm';
   viewAllBtn.textContent = t('viewAll');
-  viewAllBtn.addEventListener('click', () => openWorldModal(world));
+  viewAllBtn.addEventListener('click', () => {
+    openWorldModal(world);
+    setWorldEditorTab('lore');
+  });
   const copyLoreBtn = document.createElement('button');
   copyLoreBtn.type = 'button';
   copyLoreBtn.className = 'btn btn-sm';
@@ -1502,49 +1507,97 @@ function renderLoreMode() {
   const isCompressed = state.worldLoreMode === 'compressed';
   $('lore-mode-full-btn').classList.toggle('active', !isCompressed);
   $('lore-mode-compressed-btn').classList.toggle('active', isCompressed);
-  $('compressed-lore-wrap').classList.toggle('hidden', !isCompressed && !$('world-compressed-input').value.trim());
+}
+
+function setWorldEditorTab(tab) {
+  const next = ['overview', 'lore', 'presets'].includes(tab) ? tab : 'overview';
+  state.worldEditorTab = next;
+  document.querySelectorAll('[data-world-tab]').forEach((btn) => {
+    btn.setAttribute('aria-selected', btn.dataset.worldTab === next ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-world-pane]').forEach((pane) => {
+    pane.classList.toggle('hidden', pane.dataset.worldPane !== next);
+  });
+}
+
+function updateWorldPresetTabLabel() {
+  const btn = $('world-tab-presets-btn');
+  if (!btn) return;
+  const n = state.worldPresetsDraft.length;
+  btn.textContent = n > 0 ? `${t('presetsLabel')} (${n})` : t('presetsLabel');
 }
 
 function renderWorldPresetsEditor() {
   const wrap = $('world-presets-editor');
   wrap.replaceChildren();
+  updateWorldPresetTabLabel();
+
+  if (state.worldPresetsDraft.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'presets-empty-box';
+    empty.textContent = t('presetsEmpty');
+    wrap.appendChild(empty);
+    return;
+  }
+
   state.worldPresetsDraft.forEach((preset, idx) => {
     const card = document.createElement('div');
-    card.className = 'preset-edit-card';
+    card.className = 'preset-edit-card-v2';
 
-    const row = document.createElement('div');
-    row.className = 'preset-edit-row';
+    const head = document.createElement('div');
+    head.className = 'preset-edit-head';
+    const num = document.createElement('span');
+    num.className = 'overview-meta';
+    num.textContent = `#${idx + 1}`;
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-sm';
+    delBtn.textContent = t('delete');
+    delBtn.addEventListener('click', () => {
+      state.worldPresetsDraft.splice(idx, 1);
+      renderWorldPresetsEditor();
+    });
+    head.append(num, delBtn);
+
+    const fields = document.createElement('div');
+    fields.className = 'preset-edit-fields';
+
+    const titleField = document.createElement('label');
+    titleField.className = 'field';
+    const titleLbl = document.createElement('span');
+    titleLbl.textContent = t('presetTitleLabel');
     const titleIn = document.createElement('input');
     titleIn.type = 'text';
     titleIn.placeholder = t('presetTitlePlaceholder');
     titleIn.value = preset.title || '';
     titleIn.addEventListener('input', () => { preset.title = titleIn.value; });
+    titleField.append(titleLbl, titleIn);
 
+    const charField = document.createElement('label');
+    charField.className = 'field';
+    const charLbl = document.createElement('span');
+    charLbl.textContent = t('presetCharLabel');
     const charIn = document.createElement('input');
     charIn.type = 'text';
     charIn.placeholder = t('presetCharPlaceholder');
     charIn.value = preset.characterName || '';
     charIn.addEventListener('input', () => { preset.characterName = charIn.value; });
+    charField.append(charLbl, charIn);
 
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'btn btn-ghost btn-sm';
-    delBtn.textContent = '✕';
-    delBtn.title = t('delete');
-    delBtn.addEventListener('click', () => {
-      state.worldPresetsDraft.splice(idx, 1);
-      renderWorldPresetsEditor();
-    });
+    fields.append(titleField, charField);
 
-    row.append(titleIn, charIn, delBtn);
-
+    const premField = document.createElement('label');
+    premField.className = 'field';
+    const premLbl = document.createElement('span');
+    premLbl.textContent = t('presetPremiseLabel');
     const premIn = document.createElement('textarea');
-    premIn.rows = 2;
+    premIn.rows = 4;
     premIn.placeholder = t('presetPremisePlaceholder');
     premIn.value = preset.premise || '';
     premIn.addEventListener('input', () => { preset.premise = premIn.value; });
+    premField.append(premLbl, premIn);
 
-    card.append(row, premIn);
+    card.append(head, fields, premField);
     wrap.appendChild(card);
   });
 }
@@ -1622,6 +1675,7 @@ function openWorldModal(world) {
   renderWorldDocTabs();
   renderLoreMode();
   renderWorldPresetsEditor();
+  setWorldEditorTab('overview');
   $('world-modal').showModal();
 }
 
@@ -2443,6 +2497,11 @@ $('compress-lore-btn').addEventListener('click', async () => {
 $('add-preset-btn').addEventListener('click', () => {
   state.worldPresetsDraft.push({ id: '', title: '', characterName: '', premise: '' });
   renderWorldPresetsEditor();
+  setWorldEditorTab('presets');
+});
+
+document.querySelectorAll('[data-world-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => setWorldEditorTab(btn.dataset.worldTab));
 });
 
 $('scene-form').addEventListener('submit', async (e) => {
