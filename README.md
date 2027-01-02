@@ -1,96 +1,90 @@
-# Gargantuan — The Story Teller
+<div align="center">
 
-**Your quiet, private, AI-powered storytelling desk — running entirely on your own computer.**
+<img src="assets/banner.svg" alt="Gargantuan: The Story Teller banner" width="100%" />
 
-Gargantuan turns any world-building note into a living, interactive story. Build a universe once, drop in your characters and rules, and play through immersive chapters with an AI narrator that actually remembers where you are, respects your canon, and never steals your character's voice.
+# Gargantuan: The Story Teller
 
-*Tersedia penuh dalam **English** dan **Bahasa Indonesia** — ganti bahasa antarmuka dengan satu klik, dan narator otomatis mengikuti bahasa yang kamu tulis.*
+**A quiet, local-first AI storytelling app that runs on your own computer.**
 
----
+<p>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22-2c5b4e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22 or newer" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-8c6229?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Dependencies-Zero-3d4450?style=flat-square" alt="Zero runtime dependencies" />
+  <img src="https://img.shields.io/badge/Storage-100%25%20Local-2c5b4e?style=flat-square" alt="100 percent local storage" />
+  <img src="https://img.shields.io/badge/Languages-English%20%7C%20Indonesia-8c6229?style=flat-square" alt="English and Bahasa Indonesia" />
+</p>
 
-## Why Gargantuan?
+<p>
+  <strong>English</strong> | <a href="README.id.md">Bahasa Indonesia</a>
+</p>
 
-- **100% Local & Private** — Everything stays on your machine: your worlds, story history, summaries, and saved keys live locally inside `data/`. No cloud accounts, no subscriptions, no tracking, and your API keys are always masked in the interface.
-- **Full Bilingual Experience (EN / ID)** — Switch the entire interface between **English** and **Bahasa Indonesia** anytime. The narrator naturally writes back in whichever language you use in the story.
-- **3 Built-In Free Default Providers** — Want to jump into storytelling without hunting for paid API keys? Gargantuan includes a dedicated **Default Provider** (**Provider Bawaan**) tab that manages three free community-built Gemini services right from the app — running one at a time so they never clash, with live endpoint display, one-click model check, automatic update checks, and smart retry when a response comes back empty.
-- **Designed for Reading, Not Cluttered Dashboards** — Inspired by warm literary paper and soft charcoal night modes, Gargantuan keeps the spotlight on your prose across desktop, tablet, and mobile.
-- **Bring Any AI You Like** — Switch effortlessly between **Default Provider**, **Gemini**, **Groq**, **OpenAI-Compatible** endpoints, **Anthropic**, or **Local Models** (Ollama / LM Studio).
-
----
-
-## Highlights & Features
-
-### Storytelling That Stays Coherent
-- **Multi-Document World-Building Bible** — Organize your lore across multiple named notes (history, locations, factions, canon rules) with a one-click **Compress Lore** option to switch between **Full Lore** and **Compressed Lore**.
-- **Quick Start Scenario Presets** — Save ready-to-play openings and launch a fresh adventure in a single click.
-- **Pinned Scene State** — Keep the active time, location, and present characters pinned into every turn so the narrator never loses track of the room.
-- **Rolling Auto-Summary** — Long campaigns stay consistent with an automatically updated summary you can edit anytime.
-- **Player-First Narrator** — Built to honor your lore and continuity while leaving your character's words, actions, and choices in your hands.
-
-### Effortless Chat & Control
-- **Live Streaming Responses** — Watch scenes unfold as they're written, with a gentle thinking indicator and a working **Stop** button.
-- **Rich, Comfortable Formatting** — Supports **bold**, *italic*, quotes, lists, inline highlights, and scene dividers.
-- **Inline Turn Controls** — Regenerate, copy, edit (with automatic re-branching), or undo the last turn right underneath the story.
-- **Quick Model Switcher** — Change providers or models mid-story from the compact pill beneath the input bar.
-- **Safe Recovery** — If a request times out or fails, a clean retry banner appears and your draft message stays right where you typed it.
-
-### Flexible Providers & Smart Keys
-- **3 Free Default Providers** — One-click start, switch, stop, active address copy, and update checks from **AI Settings → Default Provider**.
-- **Multiple API Keys & Smart Rotation** — Paste multiple keys at once (plain lines or labeled like `Account 1 | key`). When one key hits a rate limit, Gargantuan automatically rotates to the next — and can optionally fall back to another configured provider.
-- **One-Click Model Discovery & Testing** — List available models directly from any provider and test your connection before starting a chapter.
-
-### Clean Organization & Portability
-- **Home Dashboard & World Overview** — Browse your worlds, recent stories, lore mode badge, and quick starts at a glance.
-- **Sidebar Management** — Rename or delete stories right from the sidebar, and collapse the menu anytime for distraction-free reading.
-- **One-Click Export & Import** — Back up or share any **World** (including all notes and presets) or individual **Story** as a portable backup file (JSON) — never containing your API keys or settings.
+</div>
 
 ---
 
-## Quick Start
+Gargantuan turns your world-building notes into interactive stories you can play chapter by chapter. You write the setting, characters, and rules once. An AI narrator responds inside that world, keeps track of the current scene, and leaves your character's words and decisions to you.
 
-1. Make sure **Node.js 22 or newer** is installed on your computer.
-2. Download this repository (or clone it) and open the folder in your terminal:
+## What stands out
+
+- **Full local ownership.** Every world, story, summary, and saved key stays inside the `data/` folder on your computer. There are no cloud accounts, no subscriptions, and no tracking. Saved API keys are masked in the interface and stay hidden from your browser.
+- **Built for English and Bahasa Indonesia.** Switch the full interface between English and Bahasa Indonesia with one click. The narrator writes back in whichever language you use in the story.
+- **Three free default providers built in.** Open **AI Settings**, pick **Default Provider**, and manage three free community Gemini services from one panel. Gargantuan keeps only one active at a time so ports never collide, shows the live endpoint with a copy button, checks upstream repos for updates, and retries up to three times if a reply comes back empty.
+- **Bring any provider you prefer.** Use **Default Provider**, **Gemini**, **Groq**, **OpenAI-Compatible** endpoints, **Anthropic**, or **Local** models through Ollama and LM Studio.
+- **Made for long reading sessions.** Warm paper light mode and soft charcoal dark mode match the scrollbar, typography, and spacing to long-form prose on desktop, tablet, and mobile.
+
+## Core features
+
+### Worlds and continuity
+- **Multi-document world bible:** keep history, locations, factions, and rules in separate named notes inside each world.
+- **Compress lore toggle:** condense long notes into a tighter reference and switch between **Full Lore** and **Compressed Lore** anytime.
+- **Quick start presets:** save opening setups and launch a fresh story with one click.
+- **Pinned scene state:** lock the active time, location, and present characters into every prompt so the narrator stays grounded in the scene.
+- **Rolling auto-summary:** long stories maintain an editable summary that carries earlier events forward.
+- **Player-first narration:** the built-in narrator prompt follows your lore and never takes over your character's speech, actions, or thoughts.
+
+### Playing a story
+- **Streaming replies:** text appears progressively with a subtle thinking indicator and a working **Stop** button.
+- **Clean prose formatting:** bold, italic, quotes, lists, inline highlights, and horizontal dividers render as you read.
+- **Per-turn controls:** regenerate, copy, edit (re-branching from that turn), or undo the last turn right beneath the latest reply.
+- **Quick model switcher:** change your active provider or model from the compact pill under the message box without opening settings.
+- **Safe failure recovery:** timeouts and provider errors show a retry banner while your draft text stays intact in the input box.
+
+### Providers, organization, and backups
+- **Multiple API keys with rotation:** paste raw keys or labeled lines like `Account 1 | key`. When one key hits a rate limit, Gargantuan moves to the next key and can fall back to another configured provider.
+- **Live model discovery:** load available models and test your connection directly from AI Settings.
+- **Home dashboard and world overview:** browse worlds, recent stories, active lore mode, and quick starts at a glance.
+- **Sidebar story management:** rename or delete stories inline, and collapse the sidebar when you want full-width reading.
+- **Portable JSON export and import:** back up or share any world or individual story in one click. Exported files never contain API keys or settings.
+
+## Quick start
+
+1. Install **Node.js 22 or newer**.
+2. Clone the repository and start the app:
    ```bash
    git clone https://github.com/NarakaProject/Gargantuan-The-Story-Teller.git
    cd Gargantuan-The-Story-Teller
    npm start
    ```
 3. Open **http://127.0.0.1:4310** in your browser.
-4. Open **AI Settings** in the bottom-left corner to choose a **Default Provider**, connect **Local** (Ollama / LM Studio), or paste your own API key.
-5. Create a world (or explore the included sample world, *The Lantern Quay*) and start your first story.
+4. Click **AI Settings** at the bottom-left to pick a **Default Provider**, connect **Local** (Ollama / LM Studio), or add your own API key.
+5. Open the included sample world (*The Lantern Quay*) or create your own world and start a story.
 
-> **Tip:** Press `Enter` to send, `Shift + Enter` for a new line, and `Esc` to close any open window.
+Shortcuts: `Enter` sends a message, `Shift + Enter` adds a new line, and `Esc` closes any open window.
 
----
+## Free default providers and credits
 
-## Built-In Free Default Providers & Credits
+The **Default Provider** tab works with three open-source community repositories. Those third-party projects are not bundled inside this repository. Place them in your local `service/` folder (excluded from Git) to start, switch, check, and update them directly inside Gargantuan:
 
-Gargantuan's **Default Provider** (**Provider Bawaan**) tab integrates with three outstanding open-source community projects. Because these are third-party projects maintained independently, they are **not bundled** inside this repository — place them in your local `service/` folder (automatically ignored by Git) to manage, update, and switch between them directly inside Gargantuan:
+1. **[gemini-web2api-go](https://github.com/zexadev/gemini-web2api-go)** by **zexadev**: a fast Go-based Gemini web service with built-in model listing and automatic local key handling.
+2. **[gemini-web2api](https://github.com/Sophomoresty/gemini-web2api)** by **Sophomoresty**: a lightweight Python Gemini web service that is easy to run and update.
+3. **[Gemini-API](https://github.com/HanaokaYuzu/Gemini-API)** by **HanaokaYuzu**: a Python wrapper for Google Gemini web features, wired into Gargantuan through a lightweight local bridge.
 
-1. **[gemini-web2api-go](https://github.com/zexadev/gemini-web2api-go)** by **zexadev**
-   A fast Go-based Gemini web service with built-in model listing and automatic local key handling.
-2. **[gemini-web2api](https://github.com/Sophomoresty/gemini-web2api)** by **Sophomoresty**
-   A lightweight Python Gemini web service that's simple to run and keep up to date.
-3. **[Gemini-API](https://github.com/HanaokaYuzu/Gemini-API)** by **HanaokaYuzu**
-   A clean Python wrapper for Google Gemini web features — connected to Gargantuan through a lightweight local bridge.
+Please support their work. Visit the links above, give their repositories a star, share useful bug reports, and support their maintainers if these providers help your stories.
 
-> **Please support their work!**
-> None of the free default provider options would be possible without the authors and contributors behind these repositories. If Gargantuan's default providers save you time or help bring your stories to life, please visit their GitHub pages above, give them a **star**, report helpful issues, or support their development directly.
+Free web-based providers can occasionally return empty or unstable responses depending on upstream availability. Gargantuan retries empty replies up to three times and lets you switch to another provider in one click.
 
-*Note: Free community web providers can occasionally return empty or unstable responses depending on upstream availability. Gargantuan automatically retries up to 3 times on empty replies and offers one-click switching between providers.*
+## Privacy and license
 
----
+All worlds, stories, settings, and keys live locally inside `data/`. Both `data/` and `service/` stay outside Git so your personal stories and credentials never leave your computer when you push code.
 
-## Privacy & Your Data
-
-- All worlds, stories, settings, and provider keys are saved locally on your computer inside `data/`.
-- Your personal `data/` and `service/` folders stay safely out of Git so your stories and credentials remain private.
-- Exported World and Story files contain **only** narrative content — never API keys.
-
----
-
-## License
-
-This project is open source and licensed under the **[MIT License](LICENSE)** — Copyright (c) 2027 **NarakaProject**.
-
-Third-party projects referenced in the **Built-In Free Default Providers** section remain governed by their own respective licenses.
+Gargantuan is open source under the **[MIT License](LICENSE)**, Copyright (c) 2027 **NarakaProject**. The three third-party repositories listed above remain under their own respective licenses.
