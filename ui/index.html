@@ -250,6 +250,53 @@
         <div class="provider-tabs" id="provider-tabs" role="tablist"></div>
 
         <div class="ai-panel">
+          <div class="dp-panel hidden" id="default-provider-panel">
+            <div class="dp-status-bar">
+              <div class="dp-status-main">
+                <span class="dot" id="dp-status-dot"></span>
+                <span class="dp-status-text" id="dp-status-text">Checking...</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="dp-refresh-btn" data-i18n="dpRefresh">Refresh</button>
+            </div>
+
+            <div class="dp-meta-grid">
+              <div class="dp-meta-item">
+                <span class="dp-meta-label" data-i18n="dpActiveUrl">Active Endpoint</span>
+                <span class="dp-meta-value mono" id="dp-active-url">—</span>
+              </div>
+              <div class="dp-meta-item">
+                <span class="dp-meta-label" data-i18n="dpLanUrl">LAN URL</span>
+                <span class="dp-meta-value mono" id="dp-lan-url">—</span>
+              </div>
+              <div class="dp-meta-item">
+                <span class="dp-meta-label" data-i18n="dpPorts">Ports (8080–8083)</span>
+                <span class="dp-meta-value mono" id="dp-ports">—</span>
+              </div>
+            </div>
+
+            <div class="dp-services-list" id="dp-services-list"></div>
+
+            <div class="dp-actions-row">
+              <button type="button" class="btn btn-primary btn-sm" id="dp-start-btn" data-i18n="dpStart">Start / Switch</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="dp-stop-btn" data-i18n="dpStop">Stop & Clear Ports</button>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="dp-check-btn" data-i18n="dpCheckUpdates">Check Updates</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="dp-update-all-btn" data-i18n="dpUpdateAll">Update All</button>
+            </div>
+
+            <div class="dp-toggles-row">
+              <label class="checkbox">
+                <input type="checkbox" id="dp-autocheck-check" />
+                <span data-i18n="dpAutoCheck">Auto-check updates</span>
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" id="dp-autoupdate-check" />
+                <span data-i18n="dpAutoUpdate">Auto-update when available</span>
+              </label>
+            </div>
+            <div class="dp-note" id="dp-note" data-i18n="dpRetryNote">These providers may occasionally return empty replies; Gargantuan automatically retries up to 3 times.</div>
+          </div>
+
           <label class="field">
             <span data-i18n="model">Model</span>
             <div class="input-with-btn">

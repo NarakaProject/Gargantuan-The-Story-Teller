@@ -3,6 +3,15 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listModels, generateText, streamChat } from './lib/ai.js';
+import {
+  checkDefaultProviderUpdates,
+  getDefaultProviderStatus,
+  startBackgroundUpdateWatcher,
+  startDefaultService,
+  stopAllServices,
+  updateDefaultProviderConfig,
+  updateDefaultService
+} from './lib/default-provider.js';
 import { buildMessages, maybeSummarize } from './lib/narrator.js';
 import {
   deleteSession,
@@ -118,27 +127,61 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, toPublicSettings(await saveSettings(await readBody(req))));
   }
 
+  // Default Provider service manager (service/launch_router.sh + upstream auto-update)
+  if (p === '/api/default-providers/status' && method === 'GET') {
+    return sendJson(res, 200, await getDefaultProviderStatus());
+  }
+  if (p === '/api/default-providers/config' && method === 'PUT') {
+    return sendJson(res, 200, await updateDefaultProviderConfig(await readBody(req)));
+  }
+  if (p === '/api/default-providers/start' && method === 'POST') {
+    const { serviceId } = await readBody(req);
+    return sendJson(res, 200, await startDefaultService(serviceId));
+  }
+  if (p === '/api/default-providers/stop' && method === 'POST') {
+    return sendJson(res, 200, await stopAllServices());
+  }
+  if (p === '/api/default-providers/check' && method === 'POST') {
+    return sendJson(res, 200, await checkDefaultProviderUpdates({ force: true }));
+  }
+  if (p === '/api/default-providers/update' && method === 'POST') {
+    const { serviceId } = await readBody(req);
+    return sendJson(res, 200, await updateDefaultService(serviceId));
+  }
+
   // AI helpers (reuse saved keys when client leaves keysText blank)
   if (p === '/api/ai/models' && method === 'POST') {
     const { providerId, config } = await readBody(req);
     const settings = await getSettings();
     const savedCfg = settings.providers[providerId] || {};
+    let baseUrl = config?.baseUrl || savedCfg.baseUrl;
+    if (providerId === 'default' && !config?.baseUrl?.trim()) {
+      const st = await getDefaultProviderStatus();
+      if (st.active) baseUrl = st.activeBaseUrl;
+    }
     const mergedCfg = {
       ...savedCfg,
       ...(config && typeof config === 'object' ? config : {}),
+      baseUrl,
       keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
     };
     const models = await listModels(providerId, mergedCfg);
-    return sendJson(res, 200, { models });
+    return sendJson(res, 200, { models, baseUrl: mergedCfg.baseUrl });
   }
   if (p === '/api/ai/test' && method === 'POST') {
     const { providerId, config } = await readBody(req);
     const saved = await getSettings();
     const pid = providerId || saved.activeProvider;
     const savedCfg = saved.providers[pid] || {};
+    let baseUrl = config?.baseUrl || savedCfg.baseUrl;
+    if (pid === 'default' && !config?.baseUrl?.trim()) {
+      const st = await getDefaultProviderStatus();
+      if (st.active) baseUrl = st.activeBaseUrl;
+    }
     const mergedCfg = {
       ...savedCfg,
       ...(config && typeof config === 'object' ? config : {}),
+      baseUrl,
       keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
     };
     const testSettings = {
@@ -454,4 +497,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Gargantuan running at http://${HOST}:${PORT}`);
+  startBackgroundUpdateWatcher();
 });

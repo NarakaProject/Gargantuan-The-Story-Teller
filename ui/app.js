@@ -5,8 +5,13 @@ const PROVIDERS = [
   { id: 'groq', label: 'Groq', needsUrl: false, defaultUrl: 'https://api.groq.com/openai/v1' },
   { id: 'openai', label: 'OpenAI-Compatible', needsUrl: true, defaultUrl: 'https://api.openai.com/v1' },
   { id: 'anthropic', label: 'Anthropic', needsUrl: false, defaultUrl: 'https://api.anthropic.com/v1' },
-  { id: 'local', label: 'Local', needsUrl: true, defaultUrl: 'http://localhost:11434/v1' }
+  { id: 'local', label: 'Local', needsUrl: true, defaultUrl: 'http://localhost:11434/v1' },
+  { id: 'default', label: 'Default Provider', needsUrl: true, defaultUrl: 'http://127.0.0.1:8080/v1' }
 ];
+
+function providerLabel(prov) {
+  return prov.id === 'default' ? t('defaultProviderLabel') : prov.label;
+}
 
 const state = {
   settings: null,
@@ -26,7 +31,9 @@ const state = {
   streaming: false,
   abortController: null,
   lastFailedChat: null,
-  importTarget: null
+  importTarget: null,
+  dpStatus: null,
+  dpSelectedId: 'py'
 };
 
 const $ = (id) => document.getElementById(id);
@@ -220,7 +227,7 @@ function renderMarkdown(container, rawText) {
 
 function hasUsableKeys(providerId, pCfg) {
   if (!pCfg?.model?.trim()) return false;
-  if (providerId === 'local') return true;
+  if (providerId === 'local' || providerId === 'default') return true;
   return Boolean(pCfg.hasKey);
 }
 
@@ -294,7 +301,7 @@ function renderModelPopover() {
     meta.className = 'model-pop-meta';
     const provSpan = document.createElement('span');
     provSpan.className = 'model-pop-prov';
-    provSpan.textContent = prov.label;
+    provSpan.textContent = providerLabel(prov);
     const modelSpan = document.createElement('span');
     modelSpan.className = 'model-pop-model';
     modelSpan.textContent = pCfg?.model?.trim() || '—';
@@ -309,7 +316,7 @@ function renderModelPopover() {
       try {
         state.settings = await api('/api/settings', 'PUT', { activeProvider: prov.id });
         applyThemeAndLang();
-        toast(`${prov.label}: ${pCfg?.model || ''}`);
+        toast(`${providerLabel(prov)}: ${pCfg?.model || ''}`);
       } catch (err) {
         toast(err.message, true);
       }
@@ -1430,6 +1437,134 @@ function syncCurrentAiTabDraft() {
   state.aiDraft.fallbackEnabled = $('ai-fallback-check').checked;
 }
 
+function renderDefaultProviderPanel() {
+  const panel = $('default-provider-panel');
+  if (!panel) return;
+  const st = state.dpStatus;
+  if (!st) {
+    $('dp-status-text').textContent = t('dpChecking');
+    $('dp-status-dot').className = 'dot';
+    return;
+  }
+
+  const activeSvcObj = st.services.find((s) => s.id === st.activeService);
+  $('dp-status-dot').className = st.active ? 'dot ready' : 'dot';
+  $('dp-status-text').textContent = st.active
+    ? `${t('dpRunning')}: ${activeSvcObj?.label || st.activeService || 'Router'}`
+    : t('dpStopped');
+
+  $('dp-active-url').textContent = st.active ? st.activeBaseUrl : st.localUrl;
+  $('dp-lan-url').textContent = st.lanUrl;
+  $('dp-ports').textContent = st.listeners.length > 0
+    ? st.listeners.map((l) => `${l.port} (${l.command || l.pid})`).join(', ')
+    : t('dpNoListeners');
+
+  $('dp-autocheck-check').checked = st.config.autoCheck !== false;
+  $('dp-autoupdate-check').checked = Boolean(st.config.autoUpdate);
+
+  const list = $('dp-services-list');
+  list.replaceChildren();
+  for (const svc of st.services) {
+    const row = document.createElement('div');
+    const isSel = state.dpSelectedId === svc.id;
+    row.className = isSel ? 'dp-svc-row selected' : 'dp-svc-row';
+    row.addEventListener('click', async () => {
+      state.dpSelectedId = svc.id;
+      renderDefaultProviderPanel();
+      if (svc.httpCapable) {
+        await api('/api/default-providers/config', 'PUT', { selectedService: svc.id }).catch(() => {});
+      }
+    });
+
+    const info = document.createElement('div');
+    info.className = 'dp-svc-info';
+
+    const top = document.createElement('div');
+    top.className = 'dp-svc-top';
+    const name = document.createElement('span');
+    name.className = 'dp-svc-name';
+    name.textContent = svc.label;
+    top.appendChild(name);
+
+    if (st.activeService === svc.id) {
+      const b = document.createElement('span');
+      b.className = 'dp-svc-badge ok';
+      b.textContent = t('dpActiveTag');
+      top.appendChild(b);
+    }
+    if (!svc.httpCapable) {
+      const b = document.createElement('span');
+      b.className = 'dp-svc-badge warn';
+      b.textContent = t('dpCliOnly');
+      top.appendChild(b);
+    } else if (svc.repoState?.updateAvailable) {
+      const b = document.createElement('span');
+      b.className = 'dp-svc-badge warn';
+      b.textContent = svc.repoState.installedSha ? t('dpUpdateAvail') : t('dpNotSynced');
+      top.appendChild(b);
+    } else if (svc.repoState?.installedSha) {
+      const b = document.createElement('span');
+      b.className = 'dp-svc-badge ok';
+      b.textContent = t('dpUpToDate');
+      top.appendChild(b);
+    }
+
+    const sub = document.createElement('div');
+    sub.className = 'dp-svc-sub';
+    const ver = svc.repoState?.installedTag
+      || (svc.repoState?.installedSha ? svc.repoState.installedSha.slice(0, 7) : '—');
+    const latest = svc.repoState?.latestTag
+      || (svc.repoState?.latestSha ? svc.repoState.latestSha.slice(0, 7) : '');
+    const errPart = svc.repoState?.lastError ? ` · ${svc.repoState.lastError}` : '';
+    const notePart = svc.repoState?.binaryNote ? ` · ${svc.repoState.binaryNote}` : '';
+    sub.textContent = `${svc.repo} · local ${ver}${latest ? ` / latest ${latest}` : ''}${errPart}${notePart}`;
+
+    info.append(top, sub);
+
+    const updBtn = document.createElement('button');
+    updBtn.type = 'button';
+    updBtn.className = 'btn btn-ghost btn-sm';
+    updBtn.textContent = svc.updating ? t('dpUpdating') : t('dpUpdate');
+    updBtn.disabled = svc.updating;
+    updBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      updBtn.disabled = true;
+      updBtn.textContent = t('dpUpdating');
+      try {
+        state.dpStatus = await api('/api/default-providers/update', 'POST', { serviceId: svc.id });
+        renderDefaultProviderPanel();
+        toast(`${svc.label}: ${t('dpUpdatedToast')}`);
+      } catch (err) {
+        toast(err.message, true);
+        await loadDefaultProviderStatus();
+      }
+    });
+
+    row.append(info, updBtn);
+    list.appendChild(row);
+  }
+
+  const selSvc = st.services.find((s) => s.id === state.dpSelectedId);
+  $('dp-start-btn').disabled = !selSvc || !selSvc.httpCapable;
+  $('dp-check-btn').disabled = Boolean(st.checking);
+}
+
+async function loadDefaultProviderStatus() {
+  try {
+    state.dpStatus = await api('/api/default-providers/status');
+    if (state.dpStatus.config?.selectedService) {
+      state.dpSelectedId = state.dpStatus.config.selectedService;
+    }
+    if (state.aiTab === 'default' && state.dpStatus.active && state.aiDraft?.providers?.default) {
+      state.aiDraft.providers.default.baseUrl = state.dpStatus.activeBaseUrl;
+      $('ai-baseurl-input').value = state.dpStatus.activeBaseUrl;
+    }
+    renderDefaultProviderPanel();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function renderAiTab() {
   const tabs = $('provider-tabs');
   tabs.replaceChildren();
@@ -1439,13 +1574,20 @@ function renderAiTab() {
     btn.className = 'provider-tab';
     btn.role = 'tab';
     btn.setAttribute('aria-selected', prov.id === state.aiTab ? 'true' : 'false');
-    btn.textContent = state.aiDraft.activeProvider === prov.id ? `● ${prov.label}` : prov.label;
+    const lbl = providerLabel(prov);
+    btn.textContent = state.aiDraft.activeProvider === prov.id ? `● ${lbl}` : lbl;
     btn.addEventListener('click', () => {
       syncCurrentAiTabDraft();
       state.aiTab = prov.id;
       renderAiTab();
     });
     tabs.appendChild(btn);
+  }
+
+  const isDefault = state.aiTab === 'default';
+  $('default-provider-panel').classList.toggle('hidden', !isDefault);
+  if (isDefault) {
+    loadDefaultProviderStatus();
   }
 
   const meta = PROVIDERS.find((x) => x.id === state.aiTab);
@@ -1739,6 +1881,97 @@ $('delete-story-btn').addEventListener('click', async () => {
   }
 });
 
+$('dp-refresh-btn').addEventListener('click', () => loadDefaultProviderStatus());
+
+$('dp-start-btn').addEventListener('click', async () => {
+  const btn = $('dp-start-btn');
+  btn.disabled = true;
+  btn.textContent = t('dpStarting');
+  try {
+    state.dpStatus = await api('/api/default-providers/start', 'POST', { serviceId: state.dpSelectedId });
+    if (state.aiDraft?.providers?.default) {
+      state.aiDraft.providers.default.baseUrl = state.dpStatus.activeBaseUrl;
+      $('ai-baseurl-input').value = state.dpStatus.activeBaseUrl;
+    }
+    renderDefaultProviderPanel();
+    toast(t('dpStartedToast'));
+  } catch (err) {
+    toast(err.message, true);
+    await loadDefaultProviderStatus();
+  } finally {
+    btn.textContent = t('dpStart');
+    const sel = state.dpStatus?.services?.find((s) => s.id === state.dpSelectedId);
+    btn.disabled = !sel || !sel.httpCapable;
+  }
+});
+
+$('dp-stop-btn').addEventListener('click', async () => {
+  const btn = $('dp-stop-btn');
+  btn.disabled = true;
+  btn.textContent = t('dpStopping');
+  try {
+    state.dpStatus = await api('/api/default-providers/stop', 'POST');
+    renderDefaultProviderPanel();
+    toast(t('dpStoppedToast'));
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('dpStop');
+  }
+});
+
+$('dp-check-btn').addEventListener('click', async () => {
+  const btn = $('dp-check-btn');
+  btn.disabled = true;
+  btn.textContent = t('dpChecking');
+  try {
+    state.dpStatus = await api('/api/default-providers/check', 'POST');
+    renderDefaultProviderPanel();
+    toast(t('dpCheckedToast'));
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('dpCheckUpdates');
+  }
+});
+
+$('dp-update-all-btn').addEventListener('click', async () => {
+  const btn = $('dp-update-all-btn');
+  btn.disabled = true;
+  btn.textContent = t('dpUpdating');
+  try {
+    state.dpStatus = await api('/api/default-providers/update', 'POST', { serviceId: 'all' });
+    renderDefaultProviderPanel();
+    toast(t('dpUpdatedToast'));
+  } catch (err) {
+    toast(err.message, true);
+    await loadDefaultProviderStatus();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('dpUpdateAll');
+  }
+});
+
+$('dp-autocheck-check').addEventListener('change', async (e) => {
+  try {
+    state.dpStatus = await api('/api/default-providers/config', 'PUT', { autoCheck: e.target.checked });
+    renderDefaultProviderPanel();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('dp-autoupdate-check').addEventListener('change', async (e) => {
+  try {
+    state.dpStatus = await api('/api/default-providers/config', 'PUT', { autoUpdate: e.target.checked });
+    renderDefaultProviderPanel();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
 $('ai-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   syncCurrentAiTabDraft();
@@ -1764,6 +1997,10 @@ $('fetch-models-btn').addEventListener('click', async () => {
       config: state.aiDraft.providers[state.aiTab]
     });
     const sel = $('ai-models-select');
+    if (res.baseUrl && state.aiTab === 'default') {
+      $('ai-baseurl-input').value = res.baseUrl;
+      if (state.aiDraft?.providers?.default) state.aiDraft.providers.default.baseUrl = res.baseUrl;
+    }
     sel.replaceChildren();
     if (!res.models || res.models.length === 0) {
       sel.classList.add('hidden');
