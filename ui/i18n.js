@@ -142,7 +142,7 @@ export const I18N = {
     dpActiveTag: 'Active',
     dpRetryNote: 'Auto-retries up to 3 times if a service returns an empty reply.',
     dpStartedToast: 'Default Provider started and URL synced.',
-    dpStoppedToast: 'Stopped services and cleared ports 8080–8083.',
+    dpStoppedToast: 'Stopped services and cleared ports 8080–8084.',
     dpCheckedToast: 'Update check finished.',
     dpUpdatedToast: 'Updated successfully.'
   },
@@ -289,7 +289,7 @@ export const I18N = {
     dpActiveTag: 'Aktif',
     dpRetryNote: 'Otomatis mencoba ulang hingga 3 kali jika respons kosong.',
     dpStartedToast: 'Provider Bawaan aktif & URL disinkronkan.',
-    dpStoppedToast: 'Semua service dihentikan & port 8080–8083 dibersihkan.',
+    dpStoppedToast: 'Semua service dihentikan & port 8080–8084 dibersihkan.',
     dpCheckedToast: 'Pemeriksaan update selesai.',
     dpUpdatedToast: 'Berhasil diperbarui.'
   }

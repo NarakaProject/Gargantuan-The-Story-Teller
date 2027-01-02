@@ -17,6 +17,8 @@ logs/
 
 # Node & OS metadata
 node_modules/
+__pycache__/
+*.pyc
 npm-debug.log*
 .DS_Store
 Thumbs.db
