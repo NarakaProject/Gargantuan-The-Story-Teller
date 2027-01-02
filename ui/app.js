@@ -24,7 +24,9 @@ const state = {
   aiTab: 'groq',
   aiDraft: null,
   streaming: false,
-  abortController: null
+  abortController: null,
+  lastFailedChat: null,
+  importTarget: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -219,10 +221,40 @@ function renderMarkdown(container, rawText) {
 function hasUsableKeys(providerId, pCfg) {
   if (!pCfg?.model?.trim()) return false;
   if (providerId === 'local') return true;
-  return String(pCfg.keysText || '').split(/\r?\n/).some((line) => {
-    const s = line.trim();
-    return s && !s.startsWith('#') && !/[|:=,]$/.test(s);
-  });
+  return Boolean(pCfg.hasKey);
+}
+
+function showChatErrorBanner(msg, retryOpts = null) {
+  state.lastFailedChat = retryOpts;
+  const banner = $('chat-error-banner');
+  if (!banner) return;
+  $('chat-error-text').textContent = cleanErrorText(msg);
+  $('chat-retry-btn').classList.toggle('hidden', !retryOpts);
+  banner.classList.remove('hidden');
+}
+
+function hideChatErrorBanner() {
+  state.lastFailedChat = null;
+  $('chat-error-banner')?.classList.add('hidden');
+}
+
+function isWorldCompressed(world) {
+  return Boolean(world && world.loreMode === 'compressed' && world.compressedLore?.trim());
+}
+
+function makeLoreBadge(world) {
+  const compressed = isWorldCompressed(world);
+  const badge = document.createElement('span');
+  badge.className = compressed ? 'lore-badge compressed' : 'lore-badge';
+  badge.textContent = compressed ? t('loreBadgeCompressed') : t('loreBadgeFull');
+  return badge;
+}
+
+function triggerJsonImport(mode, worldId = null) {
+  state.importTarget = { mode, worldId };
+  const input = $('import-file-input');
+  input.value = '';
+  input.click();
 }
 
 function closeModelPopover() {
@@ -324,6 +356,7 @@ function applyThemeAndLang() {
     node.textContent = t(node.dataset.i18n);
   });
   $('composer-input').placeholder = t('composerPlaceholder');
+  $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
   $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
   $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
   $('ai-status-dot').className = isAiReady() ? 'dot ready' : 'dot';
@@ -359,6 +392,7 @@ function openSidebar() {
 }
 
 function goHome() {
+  hideChatErrorBanner();
   state.activeSession = null;
   state.selectedWorldId = null;
   state.editingMsgId = null;
@@ -368,6 +402,7 @@ function goHome() {
 }
 
 function selectWorld(worldId) {
+  hideChatErrorBanner();
   state.activeSession = null;
   state.selectedWorldId = worldId;
   state.editingMsgId = null;
@@ -535,6 +570,13 @@ function renderHomeView(chat) {
   worldBtn.addEventListener('click', () => openWorldModal(null));
   actions.appendChild(worldBtn);
 
+  const importWorldBtn = document.createElement('button');
+  importWorldBtn.type = 'button';
+  importWorldBtn.className = 'btn btn-ghost';
+  importWorldBtn.textContent = t('importWorld');
+  importWorldBtn.addEventListener('click', () => triggerJsonImport('world'));
+  actions.appendChild(importWorldBtn);
+
   if (!isAiReady()) {
     const aiBtn = document.createElement('button');
     aiBtn.type = 'button';
@@ -621,8 +663,11 @@ function renderWorldOverview(chat, world) {
   header.className = 'overview-header';
   const row = document.createElement('div');
   row.className = 'overview-header-row';
+  const titleRow = document.createElement('div');
+  titleRow.className = 'overview-title-row';
   const h2 = document.createElement('h2');
   h2.textContent = world.title;
+  titleRow.append(h2, makeLoreBadge(world));
   const actions = document.createElement('div');
   actions.className = 'overview-actions';
   const newStoryBtn = document.createElement('button');
@@ -635,8 +680,15 @@ function renderWorldOverview(chat, world) {
   editWorldBtn.className = 'btn';
   editWorldBtn.textContent = t('editWorldFull');
   editWorldBtn.addEventListener('click', () => openWorldModal(world));
-  actions.append(newStoryBtn, editWorldBtn);
-  row.append(h2, actions);
+  const exportWorldBtn = document.createElement('button');
+  exportWorldBtn.type = 'button';
+  exportWorldBtn.className = 'btn btn-ghost';
+  exportWorldBtn.textContent = t('exportJson');
+  exportWorldBtn.addEventListener('click', () => {
+    window.location.href = `/api/worlds/${encodeURIComponent(world.id)}/export`;
+  });
+  actions.append(newStoryBtn, editWorldBtn, exportWorldBtn);
+  row.append(titleRow, actions);
   header.appendChild(row);
   wrap.appendChild(header);
 
@@ -701,10 +753,18 @@ function renderWorldOverview(chat, world) {
   const worldSessions = state.sessions.filter((s) => s.worldId === world.id);
   const sSec = document.createElement('div');
   sSec.className = 'overview-section';
+  const sSecHeader = document.createElement('div');
+  sSecHeader.className = 'overview-section-header';
   const sTitle = document.createElement('h3');
   sTitle.className = 'overview-section-title';
   sTitle.textContent = t('storiesLabel');
-  sSec.appendChild(sTitle);
+  const importStoryBtn = document.createElement('button');
+  importStoryBtn.type = 'button';
+  importStoryBtn.className = 'btn btn-ghost btn-sm';
+  importStoryBtn.textContent = t('importStory');
+  importStoryBtn.addEventListener('click', () => triggerJsonImport('story', world.id));
+  sSecHeader.append(sTitle, importStoryBtn);
+  sSec.appendChild(sSecHeader);
   if (worldSessions.length === 0) {
     const emptyP = document.createElement('div');
     emptyP.className = 'overview-meta';
@@ -743,6 +803,10 @@ function renderMain() {
   const hasSession = Boolean(session);
   $('open-summary-btn').classList.toggle('hidden', !hasSession);
   $('open-scene-btn').classList.toggle('hidden', !hasSession);
+  $('export-story-btn').classList.toggle('hidden', !hasSession);
+  if (!hasSession) {
+    $('topbar-lore-badge').classList.add('hidden');
+  }
   if (hasSession) {
     const sc = session.sceneState;
     const pinned = Boolean(sc && (sc.time?.trim() || sc.location?.trim() || sc.characters?.trim()));
@@ -766,6 +830,14 @@ function renderMain() {
 
   const world = state.worlds.find((w) => w.id === session.worldId);
   $('topbar-world').textContent = world?.title || '';
+  const loreBadge = $('topbar-lore-badge');
+  if (world) {
+    const compressed = isWorldCompressed(world);
+    loreBadge.className = compressed ? 'lore-badge compressed' : 'lore-badge';
+    loreBadge.textContent = compressed ? t('loreBadgeCompressed') : t('loreBadgeFull');
+  } else {
+    loreBadge.className = 'lore-badge hidden';
+  }
   $('topbar-title').textContent = session.title;
 
   if (session.messages.length === 0 && !state.streaming) {
@@ -946,6 +1018,7 @@ async function refreshAll() {
 
 async function loadSession(id) {
   try {
+    hideChatErrorBanner();
     const res = await api(`/api/sessions/${id}`);
     state.activeSession = res.session;
     state.selectedWorldId = res.session.worldId;
@@ -1019,7 +1092,18 @@ async function sendChat({ message = '', opening = false, regenerate = false, con
 
   const ac = new AbortController();
   state.abortController = ac;
+  hideChatErrorBanner();
   let fullText = '';
+  let timedOut = false;
+  let idleTimer = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, 90_000);
+  };
+  resetIdleTimer();
 
   try {
     const res = await fetch(`/api/sessions/${session.id}/chat`, {
@@ -1049,10 +1133,12 @@ async function sendChat({ message = '', opening = false, regenerate = false, con
       try { data = JSON.parse(raw); } catch { return; }
 
       if (name === 'thinking' && !fullText) {
+        resetIdleTimer();
         if (!tempProse.querySelector('.thinking-indicator')) {
           tempProse.replaceChildren(makeThinkingNode());
         }
       } else if (name === 'text_delta' && data.text) {
+        resetIdleTimer();
         fullText += data.text;
         if (!tempArticle.dataset.raf) {
           tempArticle.dataset.raf = '1';
@@ -1099,8 +1185,18 @@ async function sendChat({ message = '', opening = false, regenerate = false, con
     flushEvent();
   } catch (err) {
     if (!fullText) tempArticle.remove();
-    if (err.name !== 'AbortError') {
+    const retryOpts = { message, opening, regenerate, continueFromLast };
+    if (timedOut) {
+      const msg = t('requestTimedOut');
+      toast(msg, true);
+      showChatErrorBanner(msg, retryOpts);
+      if (!opening && !regenerate && !continueFromLast && message) {
+        $('composer-input').value = message;
+        autoResizeComposer();
+      }
+    } else if (err.name !== 'AbortError') {
       toast(err.message, true);
+      showChatErrorBanner(err.message, retryOpts);
       if (!opening && !regenerate && !continueFromLast && message) {
         $('composer-input').value = message;
         autoResizeComposer();
@@ -1110,6 +1206,7 @@ async function sendChat({ message = '', opening = false, regenerate = false, con
     const fresh = await api(`/api/sessions/${session.id}`).catch(() => null);
     if (fresh?.session) state.activeSession = fresh.session;
   } finally {
+    if (idleTimer) clearTimeout(idleTimer);
     if (!fullText) $('streaming-placeholder')?.remove();
     state.abortController = null;
     state.streaming = false;
@@ -1320,7 +1417,13 @@ function syncCurrentAiTabDraft() {
   if (!p) return;
   p.model = $('ai-model-input').value.trim();
   p.baseUrl = $('ai-baseurl-input').value.trim();
-  p.keysText = $('ai-keys-input').value;
+  const nextKeys = $('ai-keys-input').value;
+  if (nextKeys.trim()) {
+    p.keysText = nextKeys;
+    p.clearKeys = false;
+  } else if (p.keysText === undefined) {
+    p.keysText = '';
+  }
   if ($('ai-set-active').checked) {
     state.aiDraft.activeProvider = state.aiTab;
   }
@@ -1351,6 +1454,27 @@ function renderAiTab() {
   $('ai-baseurl-input').value = p.baseUrl || meta.defaultUrl;
   $('ai-baseurl-field').classList.toggle('hidden', !meta.needsUrl && state.aiTab !== 'anthropic');
   $('ai-keys-input').value = p.keysText || '';
+  $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
+
+  const savedBar = $('ai-saved-keys-bar');
+  const maskedList = Array.isArray(p.maskedKeys) ? p.maskedKeys : [];
+  if (p.clearKeys) {
+    savedBar.classList.remove('hidden');
+    $('ai-saved-keys-text').textContent = t('keysCleared');
+    $('ai-clear-keys-btn').classList.add('hidden');
+  } else if (maskedList.length > 0) {
+    savedBar.classList.remove('hidden');
+    const preview = maskedList
+      .slice(0, 3)
+      .map((m) => (m.label ? `${m.label} ${m.masked}` : m.masked))
+      .join(', ');
+    const more = maskedList.length > 3 ? ` +${maskedList.length - 3}` : '';
+    $('ai-saved-keys-text').textContent = `${t('savedKeysPrefix')} ${maskedList.length} (${preview}${more})`;
+    $('ai-clear-keys-btn').classList.remove('hidden');
+  } else {
+    savedBar.classList.add('hidden');
+  }
+
   $('ai-set-active').checked = state.aiDraft.activeProvider === state.aiTab;
   $('ai-fallback-check').checked = state.aiDraft.fallbackEnabled !== false;
   $('ai-models-select').classList.add('hidden');
@@ -1385,6 +1509,56 @@ $('new-world-btn').addEventListener('click', () => openWorldModal(null));
 $('open-ai-btn').addEventListener('click', openAiModal);
 $('open-summary-btn').addEventListener('click', openSummaryModal);
 $('open-scene-btn').addEventListener('click', openSceneModal);
+$('export-story-btn').addEventListener('click', () => {
+  if (!state.activeSession) return;
+  window.location.href = `/api/sessions/${encodeURIComponent(state.activeSession.id)}/export`;
+});
+
+$('chat-error-close-btn').addEventListener('click', hideChatErrorBanner);
+$('chat-retry-btn').addEventListener('click', () => {
+  const retry = state.lastFailedChat;
+  if (!retry) return;
+  const draft = $('composer-input').value.trim();
+  const payload = !retry.opening && !retry.regenerate && !retry.continueFromLast && draft
+    ? { ...retry, message: draft }
+    : retry;
+  sendChat(payload);
+});
+
+$('ai-clear-keys-btn').addEventListener('click', () => {
+  if (!state.aiDraft) return;
+  const p = state.aiDraft.providers[state.aiTab];
+  if (!p) return;
+  p.clearKeys = true;
+  p.keysText = '';
+  $('ai-keys-input').value = '';
+  renderAiTab();
+});
+
+$('import-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  const target = state.importTarget;
+  state.importTarget = null;
+  if (!file || !target) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (target.mode === 'world') {
+      const res = await api('/api/worlds/import', 'POST', parsed);
+      state.activeSession = null;
+      state.selectedWorldId = res.world.id;
+      toast(t('worldImported'));
+      await refreshAll();
+    } else if (target.mode === 'story') {
+      const res = await api('/api/sessions/import', 'POST', { worldId: target.worldId, data: parsed });
+      state.activeSession = res.session;
+      state.selectedWorldId = res.session.worldId;
+      toast(t('storyImported'));
+      await refreshAll();
+    }
+  } catch (err) {
+    toast(err.message || 'Invalid JSON file.', true);
+  }
+});
 
 $('add-lore-doc-btn').addEventListener('click', () => {
   syncActiveLoreDoc();
@@ -1669,7 +1843,10 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeModelPopover();
+  if (e.key === 'Escape') {
+    closeModelPopover();
+    document.querySelectorAll('dialog[open]').forEach((dlg) => dlg.close());
+  }
 });
 
 refreshAll().catch((err) => toast(err.message, true));

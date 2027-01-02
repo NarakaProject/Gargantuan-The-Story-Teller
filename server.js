@@ -7,20 +7,52 @@ import { buildMessages, maybeSummarize } from './lib/narrator.js';
 import {
   deleteSession,
   deleteWorld,
+  exportSession,
+  exportWorld,
   getSession,
   getSettings,
+  importSession,
+  importWorld,
   listSessions,
   listWorlds,
   makeId,
   saveSession,
   saveSettings,
-  saveWorld
+  saveWorld,
+  toPublicSettings
 } from './lib/store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(__dirname, 'ui');
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4310);
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isOriginAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
+    if (String(parsed.port || '80') !== String(PORT)) return false;
+    if (req.headers.host && parsed.host !== req.headers.host) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendJsonDownload(res, filename, data) {
+  const safeName = String(filename || 'export').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'export';
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${safeName}.json"`,
+    'Cache-Control': 'no-store'
+  });
+  res.end(JSON.stringify(data, null, 2));
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -74,31 +106,46 @@ async function handleApi(req, res, url) {
   const method = req.method || 'GET';
   const p = url.pathname;
 
-  // Settings
-  if (p === '/api/settings' && method === 'GET') {
-    return sendJson(res, 200, await getSettings());
-  }
-  if (p === '/api/settings' && method === 'PUT') {
-    return sendJson(res, 200, await saveSettings(await readBody(req)));
+  if (MUTATING_METHODS.has(method) && !isOriginAllowed(req)) {
+    return sendJson(res, 403, { error: 'Forbidden origin.' });
   }
 
-  // AI helpers
+  // Settings (never expose raw API keys to the frontend)
+  if (p === '/api/settings' && method === 'GET') {
+    return sendJson(res, 200, toPublicSettings(await getSettings()));
+  }
+  if (p === '/api/settings' && method === 'PUT') {
+    return sendJson(res, 200, toPublicSettings(await saveSettings(await readBody(req))));
+  }
+
+  // AI helpers (reuse saved keys when client leaves keysText blank)
   if (p === '/api/ai/models' && method === 'POST') {
     const { providerId, config } = await readBody(req);
     const settings = await getSettings();
-    const models = await listModels(providerId, config || settings.providers[providerId]);
+    const savedCfg = settings.providers[providerId] || {};
+    const mergedCfg = {
+      ...savedCfg,
+      ...(config && typeof config === 'object' ? config : {}),
+      keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
+    };
+    const models = await listModels(providerId, mergedCfg);
     return sendJson(res, 200, { models });
   }
   if (p === '/api/ai/test' && method === 'POST') {
     const { providerId, config } = await readBody(req);
     const saved = await getSettings();
+    const pid = providerId || saved.activeProvider;
+    const savedCfg = saved.providers[pid] || {};
+    const mergedCfg = {
+      ...savedCfg,
+      ...(config && typeof config === 'object' ? config : {}),
+      keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
+    };
     const testSettings = {
       ...saved,
-      activeProvider: providerId || saved.activeProvider,
+      activeProvider: pid,
       fallbackEnabled: false,
-      providers: config && providerId
-        ? { ...saved.providers, [providerId]: config }
-        : saved.providers
+      providers: { ...saved.providers, [pid]: mergedCfg }
     };
     const r = await generateText({
       settings: testSettings,
@@ -111,8 +158,19 @@ async function handleApi(req, res, url) {
   if (p === '/api/worlds' && method === 'GET') {
     return sendJson(res, 200, { worlds: await listWorlds() });
   }
+  if (p === '/api/worlds/import' && method === 'POST') {
+    const body = await readBody(req);
+    const world = await importWorld(body);
+    return sendJson(res, 201, { world });
+  }
   if (p === '/api/worlds' && method === 'POST') {
     return sendJson(res, 201, { world: await saveWorld(await readBody(req)) });
+  }
+  const worldExportMatch = /^\/api\/worlds\/([^/]+)\/export$/.exec(p);
+  if (worldExportMatch && method === 'GET') {
+    const exported = await exportWorld(worldExportMatch[1]);
+    if (!exported) return sendJson(res, 404, { error: 'World not found.' });
+    return sendJsonDownload(res, `${exported.world.title}-world`, exported);
   }
   // Compress World Lore (works on saved world or unsaved draft docs from the modal)
   const worldCompressMatch = /^\/api\/worlds\/([^/]+)\/compress$/.exec(p);
@@ -166,6 +224,17 @@ async function handleApi(req, res, url) {
   // Sessions
   if (p === '/api/sessions' && method === 'GET') {
     return sendJson(res, 200, { sessions: await listSessions() });
+  }
+  if (p === '/api/sessions/import' && method === 'POST') {
+    const body = await readBody(req);
+    const session = await importSession(body?.data || body, body?.worldId);
+    return sendJson(res, 201, { session });
+  }
+  const sessExportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(p);
+  if (sessExportMatch && method === 'GET') {
+    const exported = await exportSession(sessExportMatch[1]);
+    if (!exported) return sendJson(res, 404, { error: 'Story not found.' });
+    return sendJsonDownload(res, `${exported.story.title}-story`, exported);
   }
   if (p === '/api/sessions' && method === 'POST') {
     const body = await readBody(req);

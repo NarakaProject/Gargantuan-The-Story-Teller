@@ -45,17 +45,29 @@
           <div class="topbar-left">
             <button type="button" class="icon-btn sidebar-open-btn" id="open-sidebar-btn" aria-label="Show sidebar" title="Show sidebar">☰</button>
             <div class="title-group">
-              <div class="topbar-eyebrow" id="topbar-world"></div>
+              <div class="topbar-eyebrow-row">
+                <div class="topbar-eyebrow" id="topbar-world"></div>
+                <span class="lore-badge hidden" id="topbar-lore-badge"></span>
+              </div>
               <h1 class="topbar-title" id="topbar-title">Gargantuan</h1>
             </div>
           </div>
           <div class="topbar-actions" id="topbar-actions">
             <button type="button" class="btn btn-ghost hidden" id="open-scene-btn" data-i18n="sceneBtn">Scene</button>
             <button type="button" class="btn btn-ghost hidden" id="open-summary-btn" data-i18n="summaryBtn">Summary</button>
+            <button type="button" class="btn btn-ghost hidden" id="export-story-btn" data-i18n="exportBtn">Export</button>
           </div>
         </header>
 
         <section class="chat-area" id="chat-area"></section>
+
+        <div class="chat-error-banner hidden" id="chat-error-banner" role="alert">
+          <span class="chat-error-text" id="chat-error-text"></span>
+          <div class="chat-error-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="chat-retry-btn" data-i18n="retryBtn">Retry</button>
+            <button type="button" class="icon-btn" id="chat-error-close-btn" aria-label="Dismiss">✕</button>
+          </div>
+        </div>
 
         <form class="composer hidden" id="composer">
           <div class="composer-inner">
@@ -254,11 +266,15 @@
 
           <label class="field">
             <span data-i18n="apiKeys">API Keys (one per line)</span>
+            <div class="saved-keys-bar hidden" id="ai-saved-keys-bar">
+              <span class="saved-keys-text" id="ai-saved-keys-text"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="ai-clear-keys-btn" data-i18n="clearKeys">Clear Keys</button>
+            </div>
             <textarea
               id="ai-keys-input"
               rows="5"
               class="mono"
-              placeholder="Paste one key per line (raw or Label | key).&#10;Example:&#10;Groq #1 | gsk_...&#10;gsk_..."
+              placeholder="Leave blank to keep saved keys, or paste new keys to replace (raw or Label | key)."
             ></textarea>
           </label>
 
@@ -287,6 +303,8 @@
         </div>
       </form>
     </dialog>
+
+    <input type="file" accept=".json,application/json" id="import-file-input" class="hidden" />
 
     <div class="toasts" id="toasts" aria-live="polite"></div>
 

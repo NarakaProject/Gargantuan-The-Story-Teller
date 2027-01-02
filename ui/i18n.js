@@ -97,7 +97,21 @@ export const I18N = {
     activeLoreCompressed: 'Compressed lore active',
     activeLoreFull: 'Full lore active',
     storiesLabel: 'Stories',
-    noLoreYet: 'No lore notes added yet.'
+    noLoreYet: 'No lore notes added yet.',
+    exportBtn: 'Export',
+    exportJson: 'Export JSON',
+    importWorld: 'Import World',
+    importStory: 'Import Story',
+    worldImported: 'World imported.',
+    storyImported: 'Story imported.',
+    loreBadgeFull: 'Full Lore',
+    loreBadgeCompressed: 'Compressed',
+    retryBtn: 'Retry',
+    requestTimedOut: 'Request timed out. Your draft is safe below.',
+    clearKeys: 'Clear Keys',
+    savedKeysPrefix: 'Saved:',
+    keysCleared: 'Keys will be cleared when you save.',
+    keysPlaceholderKeep: 'Leave blank to keep saved keys, or paste new keys to replace (raw or Label | key).'
   },
   id: {
     subtitle: 'The Story Teller',
@@ -197,6 +211,20 @@ export const I18N = {
     activeLoreCompressed: 'Lore padat aktif',
     activeLoreFull: 'Lore penuh aktif',
     storiesLabel: 'Cerita',
-    noLoreYet: 'Belum ada catatan lore.'
+    noLoreYet: 'Belum ada catatan lore.',
+    exportBtn: 'Ekspor',
+    exportJson: 'Ekspor JSON',
+    importWorld: 'Impor Dunia',
+    importStory: 'Impor Cerita',
+    worldImported: 'Dunia berhasil diimpor.',
+    storyImported: 'Cerita berhasil diimpor.',
+    loreBadgeFull: 'Lore Penuh',
+    loreBadgeCompressed: 'Lore Padat',
+    retryBtn: 'Coba Lagi',
+    requestTimedOut: 'Permintaan timeout. Draf pesanmu tetap aman di bawah.',
+    clearKeys: 'Hapus Key',
+    savedKeysPrefix: 'Tersimpan:',
+    keysCleared: 'Key akan dihapus saat kamu menyimpan.',
+    keysPlaceholderKeep: 'Kosongkan untuk mempertahankan key tersimpan, atau tempel key baru untuk mengganti.'
   }
 };
