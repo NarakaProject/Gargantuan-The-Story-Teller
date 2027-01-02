@@ -440,12 +440,35 @@ html, body {
   font-style: italic;
 }
 
+.overview-desc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 .overview-desc {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 0.96rem;
   color: var(--ink-secondary);
   line-height: 1.55;
   max-width: 68ch;
+  flex: 1;
+  min-width: 220px;
+}
+
+.overview-desc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.overview-desc-empty.warn {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .overview-desc-empty {

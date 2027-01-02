@@ -540,6 +540,13 @@ function renderSidebar() {
   }
 }
 
+function looksLikeAiErrorText(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (s.startsWith('{') && /"error"\s*:/.test(s)) return true;
+  return /^(i encountered an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request)/i.test(s);
+}
+
 function renderHomeView(chat) {
   $('topbar-world').textContent = '';
   $('topbar-title').textContent = 'Gargantuan';
@@ -617,8 +624,9 @@ function renderHomeView(chat) {
       cm.textContent = `${count} ${count === 1 ? t('storySingular') : t('storyPlural')}`;
       const cs = document.createElement('span');
       const briefDesc = String(w.description || '').trim();
-      cs.className = briefDesc ? 'overview-card-sub' : 'overview-card-sub muted';
-      cs.textContent = briefDesc || t('noDescYet');
+      const showBrief = briefDesc && !looksLikeAiErrorText(briefDesc);
+      cs.className = showBrief ? 'overview-card-sub' : 'overview-card-sub muted';
+      cs.textContent = showBrief ? briefDesc : t('noDescYet');
       card.append(ct, cs, cm);
       card.addEventListener('click', () => selectWorld(w.id));
       wGrid.appendChild(card);
@@ -701,20 +709,13 @@ function renderWorldOverview(chat, world) {
 
   // Brief player-facing description (never leak raw lore rules here)
   const brief = String(world.description || '').trim();
-  if (brief) {
-    const descEl = document.createElement('p');
-    descEl.className = 'overview-desc';
-    descEl.textContent = brief;
-    header.appendChild(descEl);
-  } else {
-    const emptyBar = document.createElement('div');
-    emptyBar.className = 'overview-desc-empty';
-    const msgSpan = document.createElement('span');
-    msgSpan.textContent = t('noDescYet');
+  const isSavedError = looksLikeAiErrorText(brief);
+
+  const makeOverviewGenBtn = (labelKey = 'regenBtn') => {
     const genBtn = document.createElement('button');
     genBtn.type = 'button';
     genBtn.className = 'btn btn-sm';
-    genBtn.textContent = t('generateDescBtn');
+    genBtn.textContent = t(labelKey);
     genBtn.addEventListener('click', async () => {
       genBtn.disabled = true;
       genBtn.textContent = t('generatingDesc');
@@ -730,18 +731,41 @@ function renderWorldOverview(chat, world) {
       } catch (err) {
         toast(err.message, true);
         genBtn.disabled = false;
-        genBtn.textContent = t('generateDescBtn');
+        genBtn.textContent = t(labelKey);
       }
     });
+    return genBtn;
+  };
+
+  const makeWriteDescBtn = () => {
     const writeBtn = document.createElement('button');
     writeBtn.type = 'button';
-    writeBtn.className = 'btn btn-ghost btn-sm';
+    writeBtn.className = 'btn btn-sm';
     writeBtn.textContent = t('addDescBtn');
     writeBtn.addEventListener('click', () => {
       openWorldModal(world);
       setTimeout(() => $('world-desc-input')?.focus(), 40);
     });
-    emptyBar.append(msgSpan, genBtn, writeBtn);
+    return writeBtn;
+  };
+
+  if (brief && !isSavedError) {
+    const descRow = document.createElement('div');
+    descRow.className = 'overview-desc-row';
+    const descEl = document.createElement('p');
+    descEl.className = 'overview-desc';
+    descEl.textContent = brief;
+    const descActions = document.createElement('div');
+    descActions.className = 'overview-desc-actions';
+    descActions.append(makeOverviewGenBtn('regenDescBtn'));
+    descRow.append(descEl, descActions);
+    header.appendChild(descRow);
+  } else {
+    const emptyBar = document.createElement('div');
+    emptyBar.className = isSavedError ? 'overview-desc-empty warn' : 'overview-desc-empty';
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = isSavedError ? t('descSavedErrorWarning') : t('noDescYet');
+    emptyBar.append(msgSpan, makeOverviewGenBtn(isSavedError ? 'retryBtn' : 'generateDescBtn'), makeWriteDescBtn());
     header.appendChild(emptyBar);
   }
   wrap.appendChild(header);
@@ -814,7 +838,7 @@ function renderWorldOverview(chat, world) {
   sTitle.textContent = t('storiesLabel');
   const importStoryBtn = document.createElement('button');
   importStoryBtn.type = 'button';
-  importStoryBtn.className = 'btn btn-ghost btn-sm';
+  importStoryBtn.className = 'btn btn-sm';
   importStoryBtn.textContent = t('importStory');
   importStoryBtn.addEventListener('click', () => triggerJsonImport('story', world.id));
   sSecHeader.append(sTitle, importStoryBtn);

@@ -112,6 +112,13 @@ async function serveStatic(res, pathname) {
   }
 }
 
+function looksLikeAiErrorText(text) {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (s.startsWith('{') && /"error"\s*:/.test(s)) return true;
+  return /^(i encountered an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request)/i.test(s);
+}
+
 async function resolveDefaultProviderCfg(savedCfg, clientCfg) {
   const merged = {
     ...savedCfg,
@@ -280,8 +287,8 @@ async function handleApi(req, res, url) {
       .replace(/^#+\s*/gm, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!description) {
-      return sendJson(res, 502, { error: 'AI returned an empty description. Try again or write one yourself.' });
+    if (!description || looksLikeAiErrorText(description)) {
+      return sendJson(res, 502, { error: 'AI returned a temporary error instead of a description. Try again or write one yourself.' });
     }
     if (worldDescribeMatch && body.persist === true && savedWorld) {
       const updated = await saveWorld({ id: savedWorld.id, description });
@@ -330,8 +337,8 @@ async function handleApi(req, res, url) {
       ]
     });
     const compressedLore = r.text.trim();
-    if (!compressedLore) {
-      return sendJson(res, 502, { error: 'AI returned an empty summary. Try again or pick another model.' });
+    if (!compressedLore || looksLikeAiErrorText(compressedLore)) {
+      return sendJson(res, 502, { error: 'AI returned a temporary error instead of a summary. Try again or pick another model.' });
     }
     return sendJson(res, 200, { compressedLore, provider: r.provider, model: r.model });
   }
