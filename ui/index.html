@@ -105,84 +105,93 @@
     </div>
 
     <!-- World Editor Modal -->
-    <dialog class="modal modal-wide" id="world-modal">
+    <dialog class="modal modal-xl" id="world-modal">
       <form class="modal-form" id="world-form">
         <div class="modal-header">
           <h2 id="world-modal-title">New World</h2>
           <button type="button" class="icon-btn" data-close="world-modal">✕</button>
         </div>
-        <label class="field">
-          <span data-i18n="worldTitle">World Title</span>
-          <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
-        </label>
 
-        <div class="field">
-          <div class="field-header-row">
-            <label for="world-desc-input" data-i18n="worldDescLabel">Brief Description (shown on Home)</label>
-            <button type="button" class="btn btn-sm" id="generate-desc-btn" data-i18n="generateDescBtn">Generate with AI</button>
-          </div>
-          <textarea id="world-desc-input" rows="2" placeholder="One or two inviting sentences introducing this world..."></textarea>
-          <div class="field-hint hidden" id="world-desc-status" role="status"></div>
-        </div>
+        <div class="modal-body">
+          <div class="world-modal-grid">
+            <div class="world-col">
+              <label class="field">
+                <span data-i18n="worldTitle">World Title</span>
+                <input type="text" id="world-title-input" required placeholder="e.g. Harbor of Brass" />
+              </label>
 
-        <div class="field" id="world-banner-field">
-          <div class="field-header-row">
-            <span data-i18n="worldBannerTitle">World Banner</span>
-            <button type="button" class="btn btn-sm" id="gen-banner-prompt-btn" data-i18n="genBannerPromptBtn">Generate Prompt from Lore</button>
-          </div>
-          <div class="banner-preview-frame" id="world-banner-preview"></div>
-          <textarea
-            id="world-banner-prompt-input"
-            rows="2"
-            placeholder="Describe the world scenery, lighting, weather, and art style in English..."
-          ></textarea>
-          <div class="banner-actions-row">
-            <button type="button" class="btn btn-primary btn-sm" id="gen-banner-btn" data-i18n="genBannerBtn">Generate Banner</button>
-            <button type="button" class="btn btn-sm hidden" id="remove-banner-btn" data-i18n="removeBannerBtn">Remove Banner</button>
-            <span class="field-hint hidden" id="world-banner-status" role="status"></span>
-          </div>
-        </div>
+              <div class="field">
+                <div class="field-header-row">
+                  <label for="world-desc-input" data-i18n="worldDescLabel">Brief Description (shown on Home)</label>
+                  <button type="button" class="btn btn-sm" id="generate-desc-btn" data-i18n="generateDescBtn">Generate with AI</button>
+                </div>
+                <textarea id="world-desc-input" rows="3" placeholder="One or two inviting sentences introducing this world..."></textarea>
+                <div class="field-hint hidden" id="world-desc-status" role="status"></div>
+              </div>
 
-        <div class="field">
-          <div class="field-header-row">
-            <span data-i18n="loreDocs">Lore Documents</span>
-            <button type="button" class="btn btn-ghost btn-sm" id="add-lore-doc-btn" data-i18n="addDoc">+ Add Note</button>
-          </div>
-          <div class="doc-tabs" id="world-doc-tabs"></div>
-          <div class="doc-editor">
-            <div class="input-with-btn">
-              <input type="text" id="world-doc-title-input" placeholder="Document title" />
-              <button type="button" class="btn btn-ghost btn-sm" id="delete-lore-doc-btn" data-i18n="delete">Delete</button>
+              <div class="field" id="world-banner-field">
+                <div class="field-header-row">
+                  <span data-i18n="worldBannerTitle">World Banner</span>
+                  <button type="button" class="btn btn-sm" id="gen-banner-prompt-btn" data-i18n="genBannerPromptBtn">Generate Prompt from Lore</button>
+                </div>
+                <div class="banner-preview-frame" id="world-banner-preview"></div>
+                <textarea
+                  id="world-banner-prompt-input"
+                  rows="3"
+                  placeholder="Describe the world scenery, lighting, weather, and art style in English..."
+                ></textarea>
+                <div class="banner-actions-row">
+                  <button type="button" class="btn btn-primary btn-sm" id="gen-banner-btn" data-i18n="genBannerBtn">Generate Banner</button>
+                  <button type="button" class="btn btn-sm hidden" id="remove-banner-btn" data-i18n="removeBannerBtn">Remove Banner</button>
+                  <span class="field-hint hidden" id="world-banner-status" role="status"></span>
+                </div>
+              </div>
+
+              <label class="field">
+                <span data-i18n="worldStyle">Narrator Style / Rules (optional)</span>
+                <textarea id="world-style-input" rows="3" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
+              </label>
             </div>
-            <textarea id="world-doc-content-input" rows="8" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
-          </div>
-        </div>
 
-        <div class="lore-compress-box">
-          <div class="field-header-row">
-            <div class="mode-pills" role="group">
-              <button type="button" class="pill-btn" id="lore-mode-full-btn" data-i18n="loreModeFull">Full Lore</button>
-              <button type="button" class="pill-btn" id="lore-mode-compressed-btn" data-i18n="loreModeCompressed">Compressed Lore</button>
+            <div class="world-col">
+              <div class="field">
+                <div class="field-header-row">
+                  <span data-i18n="loreDocs">Lore Documents</span>
+                  <button type="button" class="btn btn-sm" id="add-lore-doc-btn" data-i18n="addDoc">+ Add Note</button>
+                </div>
+                <div class="doc-tabs" id="world-doc-tabs"></div>
+                <div class="doc-editor">
+                  <div class="input-with-btn">
+                    <input type="text" id="world-doc-title-input" placeholder="Document title" />
+                    <button type="button" class="btn btn-sm" id="delete-lore-doc-btn" data-i18n="delete">Delete</button>
+                  </div>
+                  <textarea id="world-doc-content-input" rows="11" placeholder="Paste any notes, lore, characters, locations, or rules..."></textarea>
+                </div>
+              </div>
+
+              <div class="lore-compress-box">
+                <div class="field-header-row">
+                  <div class="mode-pills" role="group">
+                    <button type="button" class="pill-btn" id="lore-mode-full-btn" data-i18n="loreModeFull">Full Lore</button>
+                    <button type="button" class="pill-btn" id="lore-mode-compressed-btn" data-i18n="loreModeCompressed">Compressed Lore</button>
+                  </div>
+                  <button type="button" class="btn btn-sm" id="compress-lore-btn" data-i18n="compressLore">Compress Lore</button>
+                </div>
+                <label class="field hidden" id="compressed-lore-wrap">
+                  <span data-i18n="compressedLoreLabel">Compressed Lore (used when selected)</span>
+                  <textarea id="world-compressed-input" rows="6"></textarea>
+                </label>
+              </div>
+
+              <div class="field">
+                <div class="field-header-row">
+                  <span data-i18n="presetsLabel">Scenario Presets</span>
+                  <button type="button" class="btn btn-sm" id="add-preset-btn" data-i18n="addPreset">+ Add Preset</button>
+                </div>
+                <div class="presets-editor" id="world-presets-editor"></div>
+              </div>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" id="compress-lore-btn" data-i18n="compressLore">Compress Lore</button>
           </div>
-          <label class="field hidden" id="compressed-lore-wrap">
-            <span data-i18n="compressedLoreLabel">Compressed Lore (used when selected)</span>
-            <textarea id="world-compressed-input" rows="5"></textarea>
-          </label>
-        </div>
-
-        <label class="field">
-          <span data-i18n="worldStyle">Narrator Style / Rules (optional)</span>
-          <textarea id="world-style-input" rows="2" placeholder="e.g. Grounded atmospheric prose, never speak for my character..."></textarea>
-        </label>
-
-        <div class="field">
-          <div class="field-header-row">
-            <span data-i18n="presetsLabel">Scenario Presets</span>
-            <button type="button" class="btn btn-ghost btn-sm" id="add-preset-btn" data-i18n="addPreset">+ Add Preset</button>
-          </div>
-          <div class="presets-editor" id="world-presets-editor"></div>
         </div>
 
         <div class="modal-footer">
@@ -201,18 +210,20 @@
           <h2 data-i18n="newStoryTitle">New Story</h2>
           <button type="button" class="icon-btn" data-close="story-modal">✕</button>
         </div>
-        <div id="story-presets-section" class="hidden">
-          <div class="field-label-small" data-i18n="quickStarts">Quick Starts</div>
-          <div class="preset-cards" id="story-preset-cards"></div>
+        <div class="modal-body">
+          <div id="story-presets-section" class="hidden">
+            <div class="field-label-small" data-i18n="quickStarts">Quick Starts</div>
+            <div class="preset-cards" id="story-preset-cards"></div>
+          </div>
+          <label class="field">
+            <span data-i18n="charName">Character Name (optional)</span>
+            <input type="text" id="story-char-input" placeholder="Leave blank to jump straight in" />
+          </label>
+          <label class="field">
+            <span data-i18n="premise">Starting Premise (optional)</span>
+            <textarea id="story-premise-input" rows="4" placeholder="Where or how does the story begin?"></textarea>
+          </label>
         </div>
-        <label class="field">
-          <span data-i18n="charName">Character Name (optional)</span>
-          <input type="text" id="story-char-input" placeholder="Leave blank to jump straight in" />
-        </label>
-        <label class="field">
-          <span data-i18n="premise">Starting Premise (optional)</span>
-          <textarea id="story-premise-input" rows="3" placeholder="Where or how does the story begin?"></textarea>
-        </label>
         <div class="modal-footer">
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" data-close="story-modal" data-i18n="cancel">Cancel</button>
@@ -228,19 +239,21 @@
           <h2 data-i18n="sceneTitle">Active Scene State</h2>
           <button type="button" class="icon-btn" data-close="scene-modal">✕</button>
         </div>
-        <p class="modal-note" data-i18n="sceneNote">Pinned into the prompt before recent turns so the narrator never loses track.</p>
-        <label class="field">
-          <span data-i18n="sceneTime">Year / Time</span>
-          <input type="text" id="scene-time-input" placeholder="e.g. Autumn 1894, Dusk" />
-        </label>
-        <label class="field">
-          <span data-i18n="sceneLocation">Location</span>
-          <input type="text" id="scene-location-input" placeholder="e.g. Lantern Pier" />
-        </label>
-        <label class="field">
-          <span data-i18n="sceneCharacters">Present Characters</span>
-          <input type="text" id="scene-characters-input" placeholder="e.g. Marta Brennan, Traveler" />
-        </label>
+        <div class="modal-body">
+          <p class="modal-note" data-i18n="sceneNote">Pinned into the prompt before recent turns so the narrator never loses track.</p>
+          <label class="field">
+            <span data-i18n="sceneTime">Year / Time</span>
+            <input type="text" id="scene-time-input" placeholder="e.g. Autumn 1894, Dusk" />
+          </label>
+          <label class="field">
+            <span data-i18n="sceneLocation">Location</span>
+            <input type="text" id="scene-location-input" placeholder="e.g. Lantern Pier" />
+          </label>
+          <label class="field">
+            <span data-i18n="sceneCharacters">Present Characters</span>
+            <input type="text" id="scene-characters-input" placeholder="e.g. Marta Brennan, Traveler" />
+          </label>
+        </div>
         <div class="modal-footer">
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" data-close="scene-modal" data-i18n="cancel">Cancel</button>
@@ -256,8 +269,12 @@
           <h2 data-i18n="summaryTitle">Story Summary</h2>
           <button type="button" class="icon-btn" data-close="summary-modal">✕</button>
         </div>
-        <p class="modal-note" data-i18n="summaryNote">Automatically updated as your story grows. You can edit it anytime to keep the narrator on track.</p>
-        <textarea id="summary-input" rows="8"></textarea>
+        <div class="modal-body">
+          <p class="modal-note" data-i18n="summaryNote">Automatically updated as your story grows. You can edit it anytime to keep the narrator on track.</p>
+          <label class="field">
+            <textarea id="summary-input" rows="12"></textarea>
+          </label>
+        </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-danger" id="delete-story-btn" data-i18n="deleteStory">Delete Story</button>
           <span class="spacer"></span>
@@ -275,6 +292,7 @@
           <button type="button" class="icon-btn" data-close="ai-modal">✕</button>
         </div>
 
+        <div class="modal-body">
         <div class="provider-tabs" id="provider-tabs" role="tablist"></div>
 
         <div class="ai-panel" id="ai-text-panel">
@@ -411,19 +429,21 @@
         <div class="ai-panel hidden" id="image-gen-panel">
           <div class="dp-note" data-i18n="imgGenIntro">Generate landscape cover banners for your worlds using Cloudflare Workers AI (free tier available). Images are saved locally inside data/assets/worlds/.</div>
 
-          <label class="field">
-            <span data-i18n="cfAccountId">Cloudflare Account ID</span>
-            <input type="text" id="cf-account-input" class="mono" placeholder="e.g. a1b2c3d4e5f6..." />
-          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span data-i18n="cfAccountId">Cloudflare Account ID</span>
+              <input type="text" id="cf-account-input" class="mono" placeholder="e.g. a1b2c3d4e5f6..." />
+            </label>
 
-          <label class="field">
-            <span data-i18n="cfApiToken">Cloudflare API Token</span>
-            <div class="saved-keys-bar hidden" id="cf-saved-token-bar">
-              <span class="saved-keys-text" id="cf-saved-token-text"></span>
-              <button type="button" class="btn btn-sm" id="cf-clear-token-btn" data-i18n="clearKeys">Clear</button>
-            </div>
-            <input type="password" id="cf-token-input" class="mono" autocomplete="off" placeholder="Leave blank to keep saved token, or paste a new token..." />
-          </label>
+            <label class="field">
+              <span data-i18n="cfApiToken">Cloudflare API Token</span>
+              <div class="saved-keys-bar hidden" id="cf-saved-token-bar">
+                <span class="saved-keys-text" id="cf-saved-token-text"></span>
+                <button type="button" class="btn btn-sm" id="cf-clear-token-btn" data-i18n="clearKeys">Clear</button>
+              </div>
+              <input type="password" id="cf-token-input" class="mono" autocomplete="off" placeholder="Leave blank to keep saved token, or paste a new token..." />
+            </label>
+          </div>
 
           <label class="field">
             <span data-i18n="model">Model</span>
@@ -450,6 +470,7 @@
               <p class="dp-guide-meta" data-i18n="cfGuideNote">Your API token stays locally in data/settings.json (mode 0600) and is never sent back to the browser after saving.</p>
             </div>
           </details>
+        </div>
         </div>
 
         <div class="modal-footer">

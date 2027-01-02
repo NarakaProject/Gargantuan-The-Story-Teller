@@ -1697,24 +1697,24 @@ html, body {
   background: var(--surface);
   color: var(--ink);
   padding: 0;
-  width: min(560px, calc(100vw - 24px));
+  width: min(640px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
   box-shadow: var(--shadow);
+  overflow: hidden;
 }
 
-.modal-wide { width: min(640px, calc(100vw - 24px)); }
+.modal-wide { width: min(920px, calc(100vw - 24px)); }
+.modal-xl { width: min(1160px, calc(100vw - 24px)); }
 
 .modal::backdrop {
-  background: rgba(16, 15, 13, 0.55);
+  background: rgba(16, 15, 13, 0.58);
 }
 
 .modal-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 20px;
   max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .modal-header {
@@ -1722,6 +1722,40 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.world-modal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.world-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
 }
 
 .modal-header h2 {
@@ -1746,8 +1780,18 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-top: 8px;
+  padding: 12px 22px;
   border-top: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+  .world-modal-grid,
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
 }
 
 .field {
@@ -1960,9 +2004,11 @@ html, body {
 /* Provider tabs inside AI modal */
 .provider-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .provider-tab {
@@ -1973,6 +2019,8 @@ html, body {
   padding: 8px 12px;
   font-size: 0.86rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   margin-bottom: -1px;
 }
