@@ -414,6 +414,10 @@ function applyThemeAndLang() {
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
   const newWorldLbl = $('new-world-label');
   if (newWorldLbl) newWorldLbl.textContent = t('newWorld').replace(/^\+\s*/, '');
+  const versionEl = $('app-version');
+  if (versionEl && state.settings?.appVersion) {
+    versionEl.textContent = `v${state.settings.appVersion}`;
+  }
 
   const themeBtn = $('theme-toggle-btn');
   const themeLbl = document.createElement('span');

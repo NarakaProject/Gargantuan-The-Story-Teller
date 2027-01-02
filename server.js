@@ -44,6 +44,8 @@ import {
 } from './lib/store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PKG = JSON.parse(await fs.readFile(path.join(__dirname, 'package.json'), 'utf8'));
+const APP_VERSION = String(PKG.version || '2.0.0');
 const UI_DIR = path.join(__dirname, 'ui');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4310);
@@ -181,10 +183,10 @@ async function handleApi(req, res, url) {
 
   // Settings (never expose raw API keys to the frontend)
   if (p === '/api/settings' && method === 'GET') {
-    return sendJson(res, 200, toPublicSettings(await getSettings()));
+    return sendJson(res, 200, { ...toPublicSettings(await getSettings()), appVersion: APP_VERSION });
   }
   if (p === '/api/settings' && method === 'PUT') {
-    return sendJson(res, 200, toPublicSettings(await saveSettings(await readBody(req))));
+    return sendJson(res, 200, { ...toPublicSettings(await saveSettings(await readBody(req))), appVersion: APP_VERSION });
   }
 
   // Default Provider service manager (service/launch_router.sh + upstream auto-update)
@@ -765,6 +767,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Gargantuan running at http://${HOST}:${PORT}`);
+  console.log(`Gargantuan v${APP_VERSION} running at http://${HOST}:${PORT}`);
   startBackgroundUpdateWatcher();
 });
