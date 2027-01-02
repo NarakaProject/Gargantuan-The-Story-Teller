@@ -9,6 +9,43 @@ const PROVIDERS = [
   { id: 'default', label: 'Default Provider', needsUrl: true, defaultUrl: 'http://127.0.0.1:8080/v1' }
 ];
 
+const DEFAULT_CF_MODELS = [
+  '@cf/black-forest-labs/flux-1-schnell',
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0'
+];
+
+function bannerUrlFor(world) {
+  if (!world?.bannerFile) return '';
+  return `/api/assets/worlds/${encodeURIComponent(world.bannerFile)}?v=${encodeURIComponent(world.updatedAt || '1')}`;
+}
+
+function makeWorldCover(world) {
+  const cover = document.createElement('div');
+  const url = bannerUrlFor(world);
+  if (url) {
+    cover.className = 'world-card-cover';
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.addEventListener('error', () => {
+      cover.className = 'world-card-cover placeholder';
+      const span = document.createElement('span');
+      span.className = 'world-card-cover-icon';
+      span.textContent = (world.title || 'G').trim().charAt(0).toUpperCase();
+      cover.replaceChildren(span);
+    }, { once: true });
+    cover.appendChild(img);
+  } else {
+    cover.className = 'world-card-cover placeholder';
+    const span = document.createElement('span');
+    span.className = 'world-card-cover-icon';
+    span.textContent = (world.title || 'G').trim().charAt(0).toUpperCase();
+    cover.appendChild(span);
+  }
+  return cover;
+}
+
 function providerLabel(prov) {
   return prov.id === 'default' ? t('defaultProviderLabel') : prov.label;
 }
@@ -364,6 +401,8 @@ function applyThemeAndLang() {
   });
   $('composer-input').placeholder = t('composerPlaceholder');
   $('world-desc-input').placeholder = t('worldDescPlaceholder');
+  $('world-banner-prompt-input').placeholder = t('worldBannerPromptPlaceholder');
+  $('cf-token-input').placeholder = t('cfTokenPlaceholder');
   $('dp-cookies-input').placeholder = t('dpCookiesPlaceholder');
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
   $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
@@ -615,7 +654,10 @@ function renderHomeView(chat) {
     for (const w of state.worlds) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'overview-card';
+      card.className = 'overview-card has-cover';
+      const cover = makeWorldCover(w);
+      const body = document.createElement('div');
+      body.className = 'world-card-body';
       const ct = document.createElement('span');
       ct.className = 'overview-card-title';
       ct.textContent = w.title;
@@ -628,7 +670,8 @@ function renderHomeView(chat) {
       const showBrief = briefDesc && !looksLikeAiErrorText(briefDesc);
       cs.className = showBrief ? 'overview-card-sub' : 'overview-card-sub muted';
       cs.textContent = showBrief ? briefDesc : t('noDescYet');
-      card.append(ct, cs, cm);
+      body.append(ct, cs, cm);
+      card.append(cover, body);
       card.addEventListener('click', () => selectWorld(w.id));
       wGrid.appendChild(card);
     }
@@ -678,6 +721,17 @@ function renderWorldOverview(chat, world) {
 
   const header = document.createElement('div');
   header.className = 'overview-header';
+  const heroUrl = bannerUrlFor(world);
+  if (heroUrl) {
+    const hero = document.createElement('div');
+    hero.className = 'world-hero-banner';
+    const img = document.createElement('img');
+    img.src = heroUrl;
+    img.alt = world.title;
+    img.addEventListener('error', () => hero.remove(), { once: true });
+    hero.appendChild(img);
+    header.appendChild(hero);
+  }
   const row = document.createElement('div');
   row.className = 'overview-header-row';
   const titleRow = document.createElement('div');
@@ -1376,6 +1430,43 @@ function renderWorldPresetsEditor() {
   });
 }
 
+function renderWorldBannerPreview(world, { loading = false } = {}) {
+  const frame = $('world-banner-preview');
+  frame.replaceChildren();
+  const url = bannerUrlFor(world);
+  if (url) {
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = world?.title || 'World banner';
+    img.addEventListener('error', () => {
+      if (frame.contains(img)) renderWorldBannerPreview({ ...world, bannerFile: '' }, { loading: false });
+    }, { once: true });
+    frame.appendChild(img);
+  } else {
+    const ph = document.createElement('div');
+    ph.className = 'banner-preview-placeholder';
+    const glyph = document.createElement('span');
+    glyph.className = 'glyph';
+    glyph.textContent = (world?.title || $('world-title-input').value || 'G').trim().charAt(0).toUpperCase();
+    const lbl = document.createElement('span');
+    lbl.textContent = t('bannerEmptyFallback');
+    ph.append(glyph, lbl);
+    frame.appendChild(ph);
+  }
+  if (loading) {
+    const ov = document.createElement('div');
+    ov.className = 'banner-loading-overlay';
+    const dot = document.createElement('span');
+    dot.className = 'thinking-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const txt = document.createElement('span');
+    txt.textContent = t('generatingBanner');
+    ov.append(dot, txt);
+    frame.appendChild(ov);
+  }
+  $('remove-banner-btn').classList.toggle('hidden', !url);
+}
+
 function openWorldModal(world) {
   state.editingWorldId = world?.id || null;
   state.worldDocsDraft = Array.isArray(world?.docs) && world.docs.length > 0
@@ -1392,6 +1483,20 @@ function openWorldModal(world) {
   $('world-desc-input').value = world?.description || '';
   $('world-desc-status').textContent = '';
   $('world-desc-status').className = 'field-hint hidden';
+  $('world-banner-prompt-input').value = world?.bannerPrompt || '';
+  const bStatus = $('world-banner-status');
+  if (!world) {
+    bStatus.className = 'field-hint';
+    bStatus.textContent = t('bannerSaveFirst');
+    $('gen-banner-btn').disabled = true;
+    $('gen-banner-prompt-btn').disabled = true;
+  } else {
+    bStatus.className = 'field-hint hidden';
+    bStatus.textContent = '';
+    $('gen-banner-btn').disabled = false;
+    $('gen-banner-prompt-btn').disabled = false;
+  }
+  renderWorldBannerPreview(world);
   $('world-style-input').value = world?.style || '';
   $('world-compressed-input').value = world?.compressedLore || '';
   $('delete-world-btn').classList.toggle('hidden', !world);
@@ -1495,6 +1600,17 @@ function openSummaryModal() {
 // AI Settings Modal
 function syncCurrentAiTabDraft() {
   if (!state.aiDraft) return;
+  if (state.aiTab === 'imageGen') {
+    const ig = state.aiDraft.imageGen || (state.aiDraft.imageGen = { provider: 'cloudflare', accountId: '', apiToken: '', model: DEFAULT_CF_MODELS[0] });
+    ig.accountId = $('cf-account-input').value.trim();
+    ig.model = $('cf-model-select').value || DEFAULT_CF_MODELS[0];
+    const nextTok = $('cf-token-input').value.trim();
+    if (nextTok) {
+      ig.apiToken = nextTok;
+      ig.clearToken = false;
+    }
+    return;
+  }
   const p = state.aiDraft.providers[state.aiTab];
   if (!p) return;
   p.model = state.aiTab === 'default'
@@ -1751,6 +1867,51 @@ async function loadDefaultProviderStatus() {
   }
 }
 
+function renderImageGenPanel() {
+  const ig = state.aiDraft.imageGen || (state.aiDraft.imageGen = {
+    provider: 'cloudflare',
+    accountId: '',
+    hasToken: false,
+    maskedToken: '',
+    model: DEFAULT_CF_MODELS[0]
+  });
+  $('cf-account-input').value = ig.accountId || '';
+  $('cf-token-input').value = ig.apiToken || '';
+
+  const bar = $('cf-saved-token-bar');
+  if (ig.clearToken) {
+    bar.classList.remove('hidden');
+    $('cf-saved-token-text').textContent = t('cfTokenCleared');
+    $('cf-clear-token-btn').classList.add('hidden');
+  } else if (ig.hasToken) {
+    bar.classList.remove('hidden');
+    $('cf-saved-token-text').textContent = `✓ ${t('cfTokenSaved')} ${ig.maskedToken || '••••'}`;
+    $('cf-clear-token-btn').classList.remove('hidden');
+  } else {
+    bar.classList.add('hidden');
+  }
+
+  const sel = $('cf-model-select');
+  const curModel = ig.model || DEFAULT_CF_MODELS[0];
+  if (sel.options.length === 0) {
+    for (const m of DEFAULT_CF_MODELS) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      sel.appendChild(opt);
+    }
+  }
+  if (![...sel.options].some((o) => o.value === curModel)) {
+    const opt = document.createElement('option');
+    opt.value = curModel;
+    opt.textContent = curModel;
+    sel.appendChild(opt);
+  }
+  sel.value = curModel;
+  $('cf-test-status').textContent = '';
+  $('cf-test-status').className = 'test-status';
+}
+
 function renderAiTab() {
   const tabs = $('provider-tabs');
   tabs.replaceChildren();
@@ -1768,6 +1929,28 @@ function renderAiTab() {
       renderAiTab();
     });
     tabs.appendChild(btn);
+  }
+
+  // Dedicated Image Generation tab (Cloudflare Workers AI)
+  const imgBtn = document.createElement('button');
+  imgBtn.type = 'button';
+  imgBtn.className = 'provider-tab';
+  imgBtn.role = 'tab';
+  imgBtn.setAttribute('aria-selected', state.aiTab === 'imageGen' ? 'true' : 'false');
+  imgBtn.textContent = state.aiDraft.imageGen?.hasToken ? `● ${t('imgGenTab')}` : t('imgGenTab');
+  imgBtn.addEventListener('click', () => {
+    syncCurrentAiTabDraft();
+    state.aiTab = 'imageGen';
+    renderAiTab();
+  });
+  tabs.appendChild(imgBtn);
+
+  const isImg = state.aiTab === 'imageGen';
+  $('ai-text-panel').classList.toggle('hidden', isImg);
+  $('image-gen-panel').classList.toggle('hidden', !isImg);
+  if (isImg) {
+    renderImageGenPanel();
+    return;
   }
 
   const isDefault = state.aiTab === 'default';
@@ -1938,6 +2121,149 @@ $('lore-mode-compressed-btn').addEventListener('click', () => {
   renderLoreMode();
 });
 
+$('gen-banner-prompt-btn').addEventListener('click', async () => {
+  if (!state.editingWorldId) return;
+  syncActiveLoreDoc();
+  const btn = $('gen-banner-prompt-btn');
+  const statusEl = $('world-banner-status');
+  btn.disabled = true;
+  btn.textContent = t('generatingPrompt');
+  statusEl.className = 'field-hint hidden';
+  try {
+    const res = await api(`/api/worlds/${encodeURIComponent(state.editingWorldId)}/banner/prompt`, 'POST', {
+      title: $('world-title-input').value.trim(),
+      description: $('world-desc-input').value.trim(),
+      docs: state.worldDocsDraft
+    });
+    $('world-banner-prompt-input').value = res.prompt;
+    statusEl.className = 'field-hint ok';
+    statusEl.textContent = t('bannerPromptReady');
+  } catch (err) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = cleanErrorText(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('genBannerPromptBtn');
+  }
+});
+
+$('gen-banner-btn').addEventListener('click', async () => {
+  if (!state.editingWorldId) return;
+  const prompt = $('world-banner-prompt-input').value.trim();
+  const statusEl = $('world-banner-status');
+  if (!prompt) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = t('worldBannerPromptPlaceholder');
+    return;
+  }
+  const hasCf = Boolean(state.settings?.imageGen?.accountId && state.settings?.imageGen?.hasToken);
+  if (!hasCf) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = t('bannerNoCfConfig');
+    return;
+  }
+
+  const btn = $('gen-banner-btn');
+  const curWorld = state.worlds.find((w) => w.id === state.editingWorldId);
+  btn.disabled = true;
+  btn.textContent = t('generatingBanner');
+  statusEl.className = 'field-hint hidden';
+  renderWorldBannerPreview(curWorld, { loading: true });
+
+  try {
+    const res = await api(`/api/worlds/${encodeURIComponent(state.editingWorldId)}/banner`, 'POST', { prompt });
+    const idx = state.worlds.findIndex((w) => w.id === state.editingWorldId);
+    if (idx >= 0 && res.world) state.worlds[idx] = res.world;
+    renderWorldBannerPreview(res.world);
+    statusEl.className = 'field-hint ok';
+    statusEl.textContent = t('bannerGeneratedToast');
+    toast(t('bannerGeneratedToast'));
+    renderMain();
+  } catch (err) {
+    renderWorldBannerPreview(curWorld, { loading: false });
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = cleanErrorText(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('genBannerBtn');
+  }
+});
+
+$('remove-banner-btn').addEventListener('click', async () => {
+  if (!state.editingWorldId || !window.confirm(t('confirmRemoveBanner'))) return;
+  const statusEl = $('world-banner-status');
+  try {
+    const res = await api(`/api/worlds/${encodeURIComponent(state.editingWorldId)}/banner`, 'DELETE');
+    const idx = state.worlds.findIndex((w) => w.id === state.editingWorldId);
+    if (idx >= 0 && res.world) state.worlds[idx] = res.world;
+    renderWorldBannerPreview(res.world);
+    statusEl.className = 'field-hint ok';
+    statusEl.textContent = t('bannerRemovedToast');
+    toast(t('bannerRemovedToast'));
+    renderMain();
+  } catch (err) {
+    statusEl.className = 'field-hint err';
+    statusEl.textContent = cleanErrorText(err.message);
+  }
+});
+
+$('cf-clear-token-btn').addEventListener('click', () => {
+  if (!state.aiDraft?.imageGen) return;
+  state.aiDraft.imageGen.clearToken = true;
+  state.aiDraft.imageGen.apiToken = '';
+  $('cf-token-input').value = '';
+  renderImageGenPanel();
+});
+
+$('cf-fetch-models-btn').addEventListener('click', async () => {
+  syncCurrentAiTabDraft();
+  const status = $('cf-test-status');
+  status.className = 'test-status';
+  status.textContent = t('fetchingModels');
+  try {
+    const res = await api('/api/images/models', 'POST', {
+      accountId: state.aiDraft.imageGen.accountId,
+      apiToken: state.aiDraft.imageGen.apiToken,
+      clearToken: state.aiDraft.imageGen.clearToken
+    });
+    const sel = $('cf-model-select');
+    const prev = sel.value;
+    sel.replaceChildren();
+    for (const m of res.models || []) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.id;
+      if (m.id === prev) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    state.aiDraft.imageGen.model = sel.value;
+    status.textContent = `${(res.models || []).length} models`;
+  } catch (err) {
+    status.className = 'test-status err';
+    status.textContent = cleanErrorText(err.message);
+  }
+});
+
+$('cf-test-btn').addEventListener('click', async () => {
+  syncCurrentAiTabDraft();
+  const status = $('cf-test-status');
+  status.className = 'test-status';
+  status.textContent = t('testing');
+  try {
+    const res = await api('/api/images/test', 'POST', {
+      accountId: state.aiDraft.imageGen.accountId,
+      apiToken: state.aiDraft.imageGen.apiToken,
+      clearToken: state.aiDraft.imageGen.clearToken,
+      model: state.aiDraft.imageGen.model
+    });
+    status.className = 'test-status ok';
+    status.textContent = `${t('testOk')} (${res.modelCount} models)`;
+  } catch (err) {
+    status.className = 'test-status err';
+    status.textContent = cleanErrorText(err.message);
+  }
+});
+
 $('generate-desc-btn').addEventListener('click', async () => {
   syncActiveLoreDoc();
   const statusEl = $('world-desc-status');
@@ -2039,6 +2365,7 @@ $('world-form').addEventListener('submit', async (e) => {
     const payload = {
       title: $('world-title-input').value.trim(),
       description: $('world-desc-input').value.trim(),
+      bannerPrompt: $('world-banner-prompt-input').value.trim(),
       docs: state.worldDocsDraft,
       compressedLore: $('world-compressed-input').value,
       loreMode: state.worldLoreMode,

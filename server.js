@@ -17,20 +17,29 @@ import {
 } from './lib/default-provider.js';
 import { buildMessages, maybeSummarize } from './lib/narrator.js';
 import {
+  generateCloudflareBanner,
+  listCloudflareImageModels,
+  testCloudflareConnection
+} from './lib/images.js';
+import {
+  WORLD_ASSETS_DIR,
   deleteSession,
   deleteWorld,
+  deleteWorldBannerFile,
   exportSession,
   exportWorld,
   getSession,
   getSettings,
   importSession,
   importWorld,
+  isSafeBannerFilename,
   listSessions,
   listWorlds,
   makeId,
   saveSession,
   saveSettings,
   saveWorld,
+  saveWorldBannerFile,
   toPublicSettings
 } from './lib/store.js';
 
@@ -86,9 +95,10 @@ function sendSse(res, event, data) {
 async function readBody(req) {
   const chunks = [];
   let total = 0;
+  const totalLimit = 10 * 1024 * 1024;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 5 * 1024 * 1024) throw new Error('Request body too large.');
+    if (total > totalLimit) throw new Error('Request body too large.');
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
@@ -248,6 +258,146 @@ async function handleApi(req, res, url) {
     if (!exported) return sendJson(res, 404, { error: 'World not found.' });
     return sendJsonDownload(res, `${exported.world.title}-world`, exported);
   }
+  // Serve local world banner images safely (strict filename + resolved path guard)
+  const worldAssetMatch = /^\/api\/assets\/worlds\/([^/]+)$/.exec(p);
+  if (worldAssetMatch && method === 'GET') {
+    let filename = '';
+    try { filename = decodeURIComponent(worldAssetMatch[1]); } catch { return sendJson(res, 400, { error: 'Invalid asset filename.' }); }
+    if (!isSafeBannerFilename(filename)) {
+      return sendJson(res, 400, { error: 'Invalid asset filename.' });
+    }
+    const fullPath = path.resolve(WORLD_ASSETS_DIR, filename);
+    if (!fullPath.startsWith(WORLD_ASSETS_DIR + path.sep)) {
+      return sendJson(res, 403, { error: 'Forbidden.' });
+    }
+    try {
+      const data = await fs.readFile(fullPath);
+      const ext = path.extname(filename).toLowerCase();
+      const mimeMap = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+      res.writeHead(200, {
+        'Content-Type': mimeMap[ext] || 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-cache'
+      });
+      res.end(data);
+    } catch {
+      sendJson(res, 404, { error: 'Banner not found.' });
+    }
+    return;
+  }
+
+  // Image Generation (Cloudflare Workers AI)
+  if (p === '/api/images/models' && method === 'POST') {
+    const body = await readBody(req);
+    const saved = (await getSettings()).imageGen || {};
+    const accountId = String(body.accountId || saved.accountId || '').trim();
+    const apiToken = body.clearToken ? '' : (String(body.apiToken || '').trim() || saved.apiToken || '');
+    const models = await listCloudflareImageModels({ accountId, apiToken });
+    return sendJson(res, 200, { models });
+  }
+  if (p === '/api/images/test' && method === 'POST') {
+    const body = await readBody(req);
+    const saved = (await getSettings()).imageGen || {};
+    const accountId = String(body.accountId || saved.accountId || '').trim();
+    const apiToken = body.clearToken ? '' : (String(body.apiToken || '').trim() || saved.apiToken || '');
+    const model = String(body.model || saved.model || '').trim();
+    return sendJson(res, 200, await testCloudflareConnection({ accountId, apiToken, model }));
+  }
+
+  // Generate a concise English visual banner prompt from world lore using active text AI
+  const worldBannerPromptMatch = /^\/api\/worlds\/([^/]+)\/banner\/prompt$/.exec(p);
+  if ((p === '/api/worlds/banner/prompt' || worldBannerPromptMatch) && method === 'POST') {
+    const body = await readBody(req);
+    const settings = await getSettings();
+    if (settings.activeProvider === 'default') {
+      settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
+    }
+    const worlds = await listWorlds();
+    const savedWorld = worldBannerPromptMatch ? worlds.find((w) => w.id === worldBannerPromptMatch[1]) : null;
+    const docs = Array.isArray(body.docs) && body.docs.length > 0 ? body.docs : (savedWorld?.docs || []);
+    const title = String(body.title || savedWorld?.title || 'Story World').trim();
+    const desc = String(body.description || savedWorld?.description || '').trim();
+    const loreText = docs
+      .filter((d) => d && String(d.content || '').trim())
+      .map((d) => `## ${String(d.title || 'Notes').trim()}\n${String(d.content).trim()}`)
+      .join('\n\n') || desc;
+
+    if (!loreText.trim()) {
+      return sendJson(res, 400, { error: 'Add a description or lore notes first.' });
+    }
+
+    const r = await generateText({
+      settings,
+      messages: [
+        {
+          role: 'system',
+          content: 'You are an art director crafting image generation prompts for fantasy/sci-fi/literary world banners. Write ONE concise English visual prompt (35 to 60 words max) describing the setting, lighting, weather, mood, architecture/landscape, and art style suitable for a wide 16:9 banner. Plain text only. No quotes, no markdown, no labels, no em dashes, and explicitly avoid any text, letters, logos, or watermarks in the image.'
+        },
+        {
+          role: 'user',
+          content: `World Title: ${title}\n${desc ? `Summary: ${desc}\n` : ''}\nLore Excerpt:\n${loreText.slice(0, 10_000)}`
+        }
+      ]
+    });
+
+    const promptText = r.text
+      .trim()
+      .replace(/^["'“”]+|["'“”]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!promptText || looksLikeAiErrorText(promptText)) {
+      return sendJson(res, 502, { error: 'AI returned a temporary error instead of a prompt. Please try again.' });
+    }
+    return sendJson(res, 200, { prompt: promptText, provider: r.provider, model: r.model });
+  }
+
+  // Generate and store a local banner image for a world
+  const worldBannerMatch = /^\/api\/worlds\/([^/]+)\/banner$/.exec(p);
+  if (worldBannerMatch && method === 'POST') {
+    const worldId = worldBannerMatch[1];
+    const worlds = await listWorlds();
+    const world = worlds.find((w) => w.id === worldId);
+    if (!world) return sendJson(res, 404, { error: 'World not found.' });
+
+    const body = await readBody(req);
+    const savedImg = (await getSettings()).imageGen || {};
+    const prompt = String(body.prompt || world.bannerPrompt || '').trim();
+    const model = String(body.model || savedImg.model || '').trim();
+
+    const gen = await generateCloudflareBanner({
+      accountId: savedImg.accountId,
+      apiToken: savedImg.apiToken,
+      model,
+      prompt
+    });
+
+    const filename = await saveWorldBannerFile(world.id, gen.buffer, gen.ext);
+    if (world.bannerFile && world.bannerFile !== filename) {
+      await deleteWorldBannerFile(world.bannerFile);
+    }
+    const updated = await saveWorld({
+      id: world.id,
+      bannerFile: filename,
+      bannerPrompt: prompt
+    });
+    return sendJson(res, 200, {
+      world: updated,
+      bannerUrl: `/api/assets/worlds/${encodeURIComponent(filename)}?v=${encodeURIComponent(updated.updatedAt)}`,
+      model: gen.model
+    });
+  }
+  if (worldBannerMatch && method === 'DELETE') {
+    const worldId = worldBannerMatch[1];
+    const worlds = await listWorlds();
+    const world = worlds.find((w) => w.id === worldId);
+    if (!world) return sendJson(res, 404, { error: 'World not found.' });
+    if (world.bannerFile) {
+      await deleteWorldBannerFile(world.bannerFile);
+    }
+    const updated = await saveWorld({ id: world.id, bannerFile: '' });
+    return sendJson(res, 200, { world: updated });
+  }
+
   // Generate a brief, player-facing description (book-jacket premise) from lore docs
   const worldDescribeMatch = /^\/api\/worlds\/([^/]+)\/describe$/.exec(p);
   if ((p === '/api/worlds/describe' || worldDescribeMatch) && method === 'POST') {

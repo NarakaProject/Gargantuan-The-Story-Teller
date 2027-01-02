@@ -37,6 +37,7 @@ Gargantuan turns your world-building notes into interactive stories you can play
 ### Worlds and continuity
 - **Multi-document world bible:** keep history, locations, factions, and rules in separate named notes inside each world.
 - **Brief world descriptions:** write a short premise for each world card or generate one with AI from your lore notes, keeping raw rule sheets off the home screen.
+- **World cover banners:** generate landscape cover banners with Cloudflare Workers AI (FLUX.1 schnell and SDXL included, free tier available) using a custom prompt or an AI-written visual prompt from your lore. Banners are stored locally inside `data/assets/worlds/` and displayed across the home cards and world overview.
 - **Compress lore toggle:** condense long notes into a tighter reference and switch between **Full Lore** and **Compressed Lore** anytime.
 - **Quick start presets:** save opening setups and launch a fresh story with one click.
 - **Pinned scene state:** lock the active time, location, and present characters into every prompt so the narrator stays grounded in the scene.
@@ -55,7 +56,7 @@ Gargantuan turns your world-building notes into interactive stories you can play
 - **Live model discovery:** load available models and test your connection directly from AI Settings.
 - **Home dashboard and world overview:** browse worlds, recent stories, active lore mode, and quick starts at a glance.
 - **Sidebar story management:** rename or delete stories inline, and collapse the sidebar when you want full-width reading.
-- **Portable JSON export and import:** back up or share any world or individual story in one click. Exported files never contain API keys or settings.
+- **Portable JSON export and import:** back up or share any world (including its notes, presets, and cover banner) or individual story in one click. Exported files never contain API keys or settings.
 
 ## Quick start
 

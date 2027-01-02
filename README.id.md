@@ -37,6 +37,7 @@ Gargantuan mengubah catatan dunia ceritamu menjadi kisah interaktif yang bisa di
 ### Dunia dan kesinambungan cerita
 - **Dokumen lore multi-catatan:** pisahkan sejarah, lokasi, faksi, dan aturan dunia ke beberapa catatan bernama di tiap dunia.
 - **Deskripsi singkat dunia:** tulis premis singkat untuk kartu dunia di beranda atau buat otomatis dengan AI dari catatan lore, sehingga aturan mentah tidak tampil di depan.
+- **Banner sampul dunia:** buat gambar sampul landscape memakai Cloudflare Workers AI (termasuk FLUX.1 schnell dan SDXL, tersedia paket gratis) dari prompt buatan sendiri atau prompt visual hasil rangkuman lore oleh AI. Gambar disimpan lokal di `data/assets/worlds/` dan tampil pada kartu beranda serta halaman dunia.
 - **Mode lore padat:** padatkan catatan panjang dengan satu klik lalu pilih antara **Lore Penuh** dan **Lore Padat** kapan saja.
 - **Preset skenario mulai cepat:** simpan pembuka cerita favorit dan mulai sesi baru dalam satu klik.
 - **Status adegan tersemat:** sematkan waktu, lokasi, dan karakter yang hadir agar narator selalu mengikuti konteks adegan aktif.
@@ -55,7 +56,7 @@ Gargantuan mengubah catatan dunia ceritamu menjadi kisah interaktif yang bisa di
 - **Daftar model langsung:** muat daftar model yang tersedia dan uji koneksi langsung dari Pengaturan AI.
 - **Beranda dan ringkasan dunia:** lihat seluruh dunia, cerita terbaru, mode lore aktif, dan preset mulai cepat dari satu tempat.
 - **Kelola cerita di sidebar:** ganti nama atau hapus cerita langsung dari sidebar, dan sembunyikan menu samping kapan saja agar fokus membaca.
-- **Ekspor dan impor JSON portabel:** cadangkan atau bagikan dunia maupun cerita satuan dengan satu klik. File ekspor tidak pernah memuat API key atau pengaturan pribadi.
+- **Ekspor dan impor JSON portabel:** cadangkan atau bagikan dunia (termasuk catatan, preset, dan banner sampulnya) maupun cerita satuan dengan satu klik. File ekspor tidak pernah memuat API key atau pengaturan pribadi.
 
 ## Cara mulai cepat
 

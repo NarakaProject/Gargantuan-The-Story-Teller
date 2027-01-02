@@ -125,6 +125,24 @@
           <div class="field-hint hidden" id="world-desc-status" role="status"></div>
         </div>
 
+        <div class="field" id="world-banner-field">
+          <div class="field-header-row">
+            <span data-i18n="worldBannerTitle">World Banner</span>
+            <button type="button" class="btn btn-sm" id="gen-banner-prompt-btn" data-i18n="genBannerPromptBtn">Generate Prompt from Lore</button>
+          </div>
+          <div class="banner-preview-frame" id="world-banner-preview"></div>
+          <textarea
+            id="world-banner-prompt-input"
+            rows="2"
+            placeholder="Describe the world scenery, lighting, weather, and art style in English..."
+          ></textarea>
+          <div class="banner-actions-row">
+            <button type="button" class="btn btn-primary btn-sm" id="gen-banner-btn" data-i18n="genBannerBtn">Generate Banner</button>
+            <button type="button" class="btn btn-sm hidden" id="remove-banner-btn" data-i18n="removeBannerBtn">Remove Banner</button>
+            <span class="field-hint hidden" id="world-banner-status" role="status"></span>
+          </div>
+        </div>
+
         <div class="field">
           <div class="field-header-row">
             <span data-i18n="loreDocs">Lore Documents</span>
@@ -259,7 +277,7 @@
 
         <div class="provider-tabs" id="provider-tabs" role="tablist"></div>
 
-        <div class="ai-panel">
+        <div class="ai-panel" id="ai-text-panel">
           <div class="dp-panel hidden" id="default-provider-panel">
             <div class="dp-status-bar">
               <div class="dp-status-main">
@@ -388,6 +406,50 @@
             <button type="button" class="btn btn-ghost" id="test-ai-btn" data-i18n="testConnection">Test Connection</button>
             <span class="test-status" id="ai-test-status"></span>
           </div>
+        </div>
+
+        <div class="ai-panel hidden" id="image-gen-panel">
+          <div class="dp-note" data-i18n="imgGenIntro">Generate landscape cover banners for your worlds using Cloudflare Workers AI (free tier available). Images are saved locally inside data/assets/worlds/.</div>
+
+          <label class="field">
+            <span data-i18n="cfAccountId">Cloudflare Account ID</span>
+            <input type="text" id="cf-account-input" class="mono" placeholder="e.g. a1b2c3d4e5f6..." />
+          </label>
+
+          <label class="field">
+            <span data-i18n="cfApiToken">Cloudflare API Token</span>
+            <div class="saved-keys-bar hidden" id="cf-saved-token-bar">
+              <span class="saved-keys-text" id="cf-saved-token-text"></span>
+              <button type="button" class="btn btn-sm" id="cf-clear-token-btn" data-i18n="clearKeys">Clear</button>
+            </div>
+            <input type="password" id="cf-token-input" class="mono" autocomplete="off" placeholder="Leave blank to keep saved token, or paste a new token..." />
+          </label>
+
+          <label class="field">
+            <span data-i18n="model">Model</span>
+            <div class="input-with-btn">
+              <select id="cf-model-select"></select>
+              <button type="button" class="btn btn-sm" id="cf-fetch-models-btn" data-i18n="fetchModels">List Models</button>
+            </div>
+          </label>
+
+          <div class="ai-test-row">
+            <button type="button" class="btn btn-sm" id="cf-test-btn" data-i18n="testConnection">Test Connection</button>
+            <span class="test-status" id="cf-test-status"></span>
+          </div>
+
+          <details class="dp-guide">
+            <summary data-i18n="cfGuideTitle">How to get a free Cloudflare Account ID and API Token</summary>
+            <div class="dp-guide-body">
+              <ol>
+                <li data-i18n="cfGuideStep1">Sign in (or create a free account) at dash.cloudflare.com.</li>
+                <li data-i18n="cfGuideStep2">Copy your Account ID from the right sidebar of your dashboard or Workers &amp; Pages page.</li>
+                <li data-i18n="cfGuideStep3">Open My Profile &gt; API Tokens &gt; Create Token, and grant Workers AI (Read and Edit) permission for your account.</li>
+                <li data-i18n="cfGuideStep4">Paste both values above, click Test Connection, then click Save.</li>
+              </ol>
+              <p class="dp-guide-meta" data-i18n="cfGuideNote">Your API token stays locally in data/settings.json (mode 0600) and is never sent back to the browser after saving.</p>
+            </div>
+          </details>
         </div>
 
         <div class="modal-footer">
