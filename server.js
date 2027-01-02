@@ -128,7 +128,23 @@ function looksLikeAiErrorText(text) {
   const s = String(text || '').trim();
   if (!s) return true;
   if (s.startsWith('{') && /"error"\s*:/.test(s)) return true;
-  return /^(i encountered an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request)/i.test(s);
+  return /^(i encountered an error|i seem to be encountering an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request|i can try to find an image|i can't create (it|an image|images) right now|i cannot (generate|create) (an )?image)|can i try something else for you\?|image creation isn't available|you're signed out.*image/i.test(s);
+}
+
+async function generateCleanText({ settings, messages, sanitize = (t) => t, maxAttempts = 3 }) {
+  let lastBad = '';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const r = await generateText({ settings, messages });
+    const cleaned = sanitize(r.text);
+    if (cleaned && !looksLikeAiErrorText(cleaned)) {
+      return { text: cleaned, provider: r.provider, model: r.model, attempts: attempt };
+    }
+    lastBad = cleaned;
+  }
+  const err = new Error('AI returned a temporary error or refusal instead of text. Please try again.');
+  err.status = 502;
+  err.sample = lastBad;
+  throw err;
 }
 
 async function resolveDefaultProviderCfg(savedCfg, clientCfg) {
@@ -326,29 +342,34 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { error: 'Add a description or lore notes first.' });
     }
 
-    const r = await generateText({
+    const result = await generateCleanText({
       settings,
+      maxAttempts: 3,
       messages: [
         {
           role: 'system',
-          content: 'You are an art director crafting image generation prompts for fantasy/sci-fi/literary world banners. Write ONE concise English visual prompt (35 to 60 words max) describing the setting, lighting, weather, mood, architecture/landscape, and art style suitable for a wide 16:9 banner. Plain text only. No quotes, no markdown, no labels, no em dashes, and explicitly avoid any text, letters, logos, or watermarks in the image.'
+          content: 'You are a novelist writing a short setting note. This is a strictly text-only writing assignment. Reply with exactly one plain-text English paragraph (35 to 55 words) describing the physical scenery, architecture, lighting, weather, colors, and atmosphere of this fictional place. Output only the descriptive prose. No title, no quotes, no markdown, no bullet points, no em dashes, and no intro or closing remarks.'
         },
         {
           role: 'user',
-          content: `World Title: ${title}\n${desc ? `Summary: ${desc}\n` : ''}\nLore Excerpt:\n${loreText.slice(0, 10_000)}`
+          content: `Write one plain English scenery paragraph (text only) for the setting "${title}".\n${desc ? `Overview: ${desc}\n` : ''}\nBackground notes:\n${loreText.slice(0, 10_000)}`
         }
-      ]
+      ],
+      sanitize: (raw) => {
+        let s = String(raw || '')
+          .trim()
+          .replace(/^["'“”]+|["'“”]+$/g, '')
+          .replace(/^#+\s*/gm, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!s || looksLikeAiErrorText(s)) return s;
+        if (!/no watermark|no text/i.test(s)) {
+          s = `${s.replace(/[.]+$/, '')}. Cinematic wide shot, no text, no logos, no watermarks.`;
+        }
+        return s;
+      }
     });
-
-    const promptText = r.text
-      .trim()
-      .replace(/^["'“”]+|["'“”]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!promptText || looksLikeAiErrorText(promptText)) {
-      return sendJson(res, 502, { error: 'AI returned a temporary error instead of a prompt. Please try again.' });
-    }
-    return sendJson(res, 200, { prompt: promptText, provider: r.provider, model: r.model });
+    return sendJson(res, 200, { prompt: result.text, provider: result.provider, model: result.model });
   }
 
   // Generate and store a local banner image for a world
@@ -426,34 +447,32 @@ async function handleApi(req, res, url) {
     const loreExcerpt = fullLore.slice(0, 12_000);
     const targetLang = lang === 'id' ? 'Bahasa Indonesia' : 'English';
 
-    const r = await generateText({
+    const descResult = await generateCleanText({
       settings,
+      maxAttempts: 3,
       messages: [
         {
           role: 'system',
-          content: `You are a concise book-jacket copywriter for an interactive storytelling app. Write a brief, evocative premise description of this story world in ${targetLang}. Rules: exactly 1 to 2 sentences (under 45 words total). Plain text only. No headings, no markdown, no bullets, no quotation marks, no meta labels, no em dashes, and no rule dumps or spoilers. Capture only the setting, mood, and central hook so a player immediately understands what kind of world they are stepping into.`
+          content: `You are a concise book-jacket copywriter writing a strictly text-only blurb. Write a brief premise description of this story world in ${targetLang}. Rules: exactly 1 to 2 sentences (under 45 words total). Plain text only. No headings, no markdown, no bullets, no quotation marks, no meta labels, no em dashes, and no rule dumps or spoilers. Capture only the setting, mood, and central hook so a player immediately understands what kind of world they are stepping into.`
         },
         {
           role: 'user',
           content: `World Title: ${title}\n\nNotes:\n${loreExcerpt}`
         }
-      ]
+      ],
+      sanitize: (raw) => String(raw || '')
+        .trim()
+        .replace(/^["'“”]+|["'“”]+$/g, '')
+        .replace(/^#+\s*/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim()
     });
-
-    const description = r.text
-      .trim()
-      .replace(/^["'“”]+|["'“”]+$/g, '')
-      .replace(/^#+\s*/gm, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!description || looksLikeAiErrorText(description)) {
-      return sendJson(res, 502, { error: 'AI returned a temporary error instead of a description. Try again or write one yourself.' });
-    }
+    const description = descResult.text;
     if (worldDescribeMatch && body.persist === true && savedWorld) {
       const updated = await saveWorld({ id: savedWorld.id, description });
       return sendJson(res, 200, { description: updated.description, world: updated });
     }
-    return sendJson(res, 200, { description, provider: r.provider, model: r.model });
+    return sendJson(res, 200, { description, provider: descResult.provider, model: descResult.model });
   }
 
   // Compress World Lore (works on saved world or unsaved draft docs from the modal)

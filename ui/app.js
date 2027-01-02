@@ -584,7 +584,7 @@ function looksLikeAiErrorText(text) {
   const s = String(text || '').trim();
   if (!s) return false;
   if (s.startsWith('{') && /"error"\s*:/.test(s)) return true;
-  return /^(i encountered an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request)/i.test(s);
+  return /^(i encountered an error|i seem to be encountering an error|i'm sorry,? i (can't|cannot|couldn't)|sorry,? something went wrong|something went wrong\.?\s*please try again|an error occurred|error:|unable to generate|could not complete your request|i can try to find an image|i can't create (it|an image|images) right now|i cannot (generate|create) (an )?image)|can i try something else for you\?|image creation isn't available|you're signed out.*image/i.test(s);
 }
 
 function renderHomeView(chat) {
