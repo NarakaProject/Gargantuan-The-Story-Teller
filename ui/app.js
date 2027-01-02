@@ -1437,6 +1437,32 @@ function syncCurrentAiTabDraft() {
   state.aiDraft.fallbackEnabled = $('ai-fallback-check').checked;
 }
 
+async function handleDpStartService(serviceId, btn) {
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t('dpStarting');
+  }
+  try {
+    state.dpSelectedId = serviceId;
+    state.dpStatus = await api('/api/default-providers/start', 'POST', { serviceId });
+    if (state.aiDraft?.providers?.default) {
+      state.aiDraft.providers.default.baseUrl = state.dpStatus.activeBaseUrl;
+      $('ai-baseurl-input').value = state.dpStatus.activeBaseUrl;
+    }
+    renderDefaultProviderPanel();
+    toast(t('dpStartedToast'));
+  } catch (err) {
+    toast(err.message, true);
+    await loadDefaultProviderStatus();
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
 function renderDefaultProviderPanel() {
   const panel = $('default-provider-panel');
   if (!panel) return;
@@ -1444,37 +1470,67 @@ function renderDefaultProviderPanel() {
   if (!st) {
     $('dp-status-text').textContent = t('dpChecking');
     $('dp-status-dot').className = 'dot';
+    $('dp-stop-btn').classList.add('hidden');
+    $('dp-update-all-btn').classList.add('hidden');
     return;
   }
 
   const activeSvcObj = st.services.find((s) => s.id === st.activeService);
   $('dp-status-dot').className = st.active ? 'dot ready' : 'dot';
   $('dp-status-text').textContent = st.active
-    ? `${t('dpRunning')}: ${activeSvcObj?.label || st.activeService || 'Router'}`
+    ? `${t('dpRunning')} · ${activeSvcObj?.label || st.activeService || 'Router'}`
     : t('dpStopped');
+  $('dp-stop-btn').classList.toggle('hidden', !st.active && st.listeners.length === 0);
 
-  $('dp-active-url').textContent = st.active ? st.activeBaseUrl : st.localUrl;
-  $('dp-lan-url').textContent = st.lanUrl;
-  $('dp-ports').textContent = st.listeners.length > 0
-    ? st.listeners.map((l) => `${l.port} (${l.command || l.pid})`).join(', ')
-    : t('dpNoListeners');
+  const activeUrl = st.active ? st.activeBaseUrl : st.localUrl;
+  $('dp-active-url').textContent = activeUrl;
+  const showLan = Boolean(st.lanUrl && st.lanUrl !== st.localUrl);
+  $('dp-lan-row').classList.toggle('hidden', !showLan);
+  if (showLan) $('dp-lan-url').textContent = st.lanUrl;
+
+  const portsWrap = $('dp-ports');
+  portsWrap.replaceChildren();
+  if (st.listeners.length === 0) {
+    const emptyChip = document.createElement('span');
+    emptyChip.className = 'dp-port-chip empty';
+    emptyChip.textContent = t('dpNoListeners');
+    portsWrap.appendChild(emptyChip);
+  } else {
+    for (const l of st.listeners) {
+      const chip = document.createElement('span');
+      chip.className = 'dp-port-chip';
+      chip.textContent = l.command ? `${l.port} · ${l.command}` : String(l.port);
+      chip.title = `PID ${l.pid}`;
+      portsWrap.appendChild(chip);
+    }
+  }
 
   $('dp-autocheck-check').checked = st.config.autoCheck !== false;
   $('dp-autoupdate-check').checked = Boolean(st.config.autoUpdate);
 
+  // Separate runnable HTTP services from CLI-only tool
+  const ordered = [
+    ...st.services.filter((s) => s.httpCapable),
+    ...st.services.filter((s) => !s.httpCapable)
+  ];
+
+  let updatesCount = 0;
+  let hasUnsynced = false;
   const list = $('dp-services-list');
   list.replaceChildren();
-  for (const svc of st.services) {
+
+  for (const svc of ordered) {
+    const isActive = st.activeService === svc.id;
+    const rs = svc.repoState || {};
+    const hasUpdate = Boolean(rs.updateAvailable);
+    if (hasUpdate) updatesCount += 1;
+    if (!rs.installedSha) hasUnsynced = true;
+
     const row = document.createElement('div');
-    const isSel = state.dpSelectedId === svc.id;
-    row.className = isSel ? 'dp-svc-row selected' : 'dp-svc-row';
-    row.addEventListener('click', async () => {
-      state.dpSelectedId = svc.id;
-      renderDefaultProviderPanel();
-      if (svc.httpCapable) {
-        await api('/api/default-providers/config', 'PUT', { selectedService: svc.id }).catch(() => {});
-      }
-    });
+    const cls = ['dp-svc-row'];
+    if (isActive) cls.push('active');
+    if (!svc.httpCapable) cls.push('cli-row');
+    row.className = cls.join(' ');
 
     const info = document.createElement('div');
     info.className = 'dp-svc-info';
@@ -1486,7 +1542,7 @@ function renderDefaultProviderPanel() {
     name.textContent = svc.label;
     top.appendChild(name);
 
-    if (st.activeService === svc.id) {
+    if (isActive) {
       const b = document.createElement('span');
       b.className = 'dp-svc-badge ok';
       b.textContent = t('dpActiveTag');
@@ -1497,12 +1553,12 @@ function renderDefaultProviderPanel() {
       b.className = 'dp-svc-badge warn';
       b.textContent = t('dpCliOnly');
       top.appendChild(b);
-    } else if (svc.repoState?.updateAvailable) {
+    } else if (hasUpdate) {
       const b = document.createElement('span');
       b.className = 'dp-svc-badge warn';
-      b.textContent = svc.repoState.installedSha ? t('dpUpdateAvail') : t('dpNotSynced');
+      b.textContent = rs.installedSha ? t('dpUpdateAvail') : t('dpNotSynced');
       top.appendChild(b);
-    } else if (svc.repoState?.installedSha) {
+    } else if (rs.installedSha && !isActive) {
       const b = document.createElement('span');
       b.className = 'dp-svc-badge ok';
       b.textContent = t('dpUpToDate');
@@ -1511,41 +1567,73 @@ function renderDefaultProviderPanel() {
 
     const sub = document.createElement('div');
     sub.className = 'dp-svc-sub';
-    const ver = svc.repoState?.installedTag
-      || (svc.repoState?.installedSha ? svc.repoState.installedSha.slice(0, 7) : '—');
-    const latest = svc.repoState?.latestTag
-      || (svc.repoState?.latestSha ? svc.repoState.latestSha.slice(0, 7) : '');
-    const errPart = svc.repoState?.lastError ? ` · ${svc.repoState.lastError}` : '';
-    const notePart = svc.repoState?.binaryNote ? ` · ${svc.repoState.binaryNote}` : '';
-    sub.textContent = `${svc.repo} · local ${ver}${latest ? ` / latest ${latest}` : ''}${errPart}${notePart}`;
+    const localVer = rs.installedTag || (rs.installedSha ? rs.installedSha.slice(0, 7) : '—');
+    const latestVer = rs.latestTag || (rs.latestSha ? rs.latestSha.slice(0, 7) : '');
+    const verText = hasUpdate && latestVer && latestVer !== localVer
+      ? `${localVer} → ${latestVer}`
+      : localVer;
+    const parts = [verText];
+    if (!hasUpdate && rs.installedSha && isActive) parts.push(t('dpUpToDate'));
+    if (rs.lastError) parts.push(rs.lastError);
+    sub.textContent = parts.join(' · ');
 
     info.append(top, sub);
 
-    const updBtn = document.createElement('button');
-    updBtn.type = 'button';
-    updBtn.className = 'btn btn-ghost btn-sm';
-    updBtn.textContent = svc.updating ? t('dpUpdating') : t('dpUpdate');
-    updBtn.disabled = svc.updating;
-    updBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      updBtn.disabled = true;
-      updBtn.textContent = t('dpUpdating');
-      try {
-        state.dpStatus = await api('/api/default-providers/update', 'POST', { serviceId: svc.id });
-        renderDefaultProviderPanel();
-        toast(`${svc.label}: ${t('dpUpdatedToast')}`);
-      } catch (err) {
-        toast(err.message, true);
-        await loadDefaultProviderStatus();
-      }
-    });
+    const actions = document.createElement('div');
+    actions.className = 'dp-svc-actions';
 
-    row.append(info, updBtn);
+    // Only show Update button when an update is actually available (or currently updating)
+    if (svc.updating || hasUpdate) {
+      const updBtn = document.createElement('button');
+      updBtn.type = 'button';
+      updBtn.className = hasUpdate && !svc.updating ? 'btn btn-sm' : 'btn btn-ghost btn-sm';
+      updBtn.textContent = svc.updating ? t('dpUpdating') : t('dpUpdate');
+      updBtn.disabled = Boolean(svc.updating);
+      updBtn.addEventListener('click', async () => {
+        updBtn.disabled = true;
+        updBtn.textContent = t('dpUpdating');
+        try {
+          state.dpStatus = await api('/api/default-providers/update', 'POST', { serviceId: svc.id });
+          renderDefaultProviderPanel();
+          toast(`${svc.label}: ${t('dpUpdatedToast')}`);
+        } catch (err) {
+          toast(err.message, true);
+          await loadDefaultProviderStatus();
+        }
+      });
+      actions.appendChild(updBtn);
+    }
+
+    // One-click Start / Switch directly on runnable HTTP rows that aren't already active
+    if (svc.httpCapable && !isActive) {
+      const goBtn = document.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = st.active ? 'btn btn-sm' : 'btn btn-primary btn-sm';
+      goBtn.textContent = st.active ? t('dpSwitch') : t('dpStart');
+      goBtn.disabled = !svc.ready;
+      goBtn.addEventListener('click', () => handleDpStartService(svc.id, goBtn));
+      actions.appendChild(goBtn);
+    }
+
+    row.append(info, actions);
     list.appendChild(row);
   }
 
-  const selSvc = st.services.find((s) => s.id === state.dpSelectedId);
-  $('dp-start-btn').disabled = !selSvc || !selSvc.httpCapable;
+  // Updates summary bar & conditional Update All button (hidden when 0 updates available)
+  const summaryEl = $('dp-updates-summary');
+  const updAllBtn = $('dp-update-all-btn');
+  if (updatesCount > 0) {
+    summaryEl.className = 'dp-updates-summary warn';
+    summaryEl.textContent = hasUnsynced && updatesCount === st.services.filter((s) => !s.repoState?.installedSha).length
+      ? t('dpNotSyncedYet')
+      : `${updatesCount} ${t('dpUpdatesAvailable')}`;
+    updAllBtn.classList.remove('hidden');
+    updAllBtn.textContent = `${t('dpUpdateAll')} (${updatesCount})`;
+  } else {
+    summaryEl.className = 'dp-updates-summary ok';
+    summaryEl.textContent = `✓ ${t('dpAllUpToDate')}`;
+    updAllBtn.classList.add('hidden');
+  }
   $('dp-check-btn').disabled = Boolean(st.checking);
 }
 
@@ -1883,26 +1971,14 @@ $('delete-story-btn').addEventListener('click', async () => {
 
 $('dp-refresh-btn').addEventListener('click', () => loadDefaultProviderStatus());
 
-$('dp-start-btn').addEventListener('click', async () => {
-  const btn = $('dp-start-btn');
-  btn.disabled = true;
-  btn.textContent = t('dpStarting');
-  try {
-    state.dpStatus = await api('/api/default-providers/start', 'POST', { serviceId: state.dpSelectedId });
-    if (state.aiDraft?.providers?.default) {
-      state.aiDraft.providers.default.baseUrl = state.dpStatus.activeBaseUrl;
-      $('ai-baseurl-input').value = state.dpStatus.activeBaseUrl;
-    }
-    renderDefaultProviderPanel();
-    toast(t('dpStartedToast'));
-  } catch (err) {
-    toast(err.message, true);
-    await loadDefaultProviderStatus();
-  } finally {
-    btn.textContent = t('dpStart');
-    const sel = state.dpStatus?.services?.find((s) => s.id === state.dpSelectedId);
-    btn.disabled = !sel || !sel.httpCapable;
-  }
+$('dp-copy-local-btn').addEventListener('click', () => {
+  const url = $('dp-active-url').textContent;
+  if (url && url !== '—') navigator.clipboard?.writeText(url).then(() => toast(t('copied')));
+});
+
+$('dp-copy-lan-btn').addEventListener('click', () => {
+  const url = $('dp-lan-url').textContent;
+  if (url && url !== '—') navigator.clipboard?.writeText(url).then(() => toast(t('copied')));
 });
 
 $('dp-stop-btn').addEventListener('click', async () => {
