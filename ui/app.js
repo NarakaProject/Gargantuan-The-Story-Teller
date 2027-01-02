@@ -132,7 +132,13 @@ const ICONS = {
   regen: ['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5'],
   copy: ['M9 9h11v11H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
   edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'],
-  undo: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6']
+  undo: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  book: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z'],
+  story: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M8 13h8', 'M8 17h5'],
+  sun: ['M12 3v2', 'M12 19v2', 'M4.93 4.93l1.41 1.41', 'M17.66 17.66l1.41 1.41', 'M3 12h2', 'M19 12h2', 'M4.93 19.07l1.41-1.41', 'M17.66 6.34l1.41-1.41', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
+  moon: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z'],
+  globe: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'M2 12h20', 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z']
 };
 
 /**
@@ -405,8 +411,18 @@ function applyThemeAndLang() {
   $('cf-token-input').placeholder = t('cfTokenPlaceholder');
   $('dp-cookies-input').placeholder = t('dpCookiesPlaceholder');
   $('ai-keys-input').placeholder = t('keysPlaceholderKeep');
-  $('theme-toggle-btn').textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
-  $('lang-toggle-btn').textContent = lang === 'en' ? 'ID' : 'EN';
+  const newWorldLbl = $('new-world-label');
+  if (newWorldLbl) newWorldLbl.textContent = t('newWorld').replace(/^\+\s*/, '');
+
+  const themeBtn = $('theme-toggle-btn');
+  const themeLbl = document.createElement('span');
+  themeLbl.textContent = theme === 'dark' ? t('themeLight') : t('themeDark');
+  themeBtn.replaceChildren(makeIcon(theme === 'dark' ? ICONS.sun : ICONS.moon), themeLbl);
+
+  const langBtn = $('lang-toggle-btn');
+  const langLbl = document.createElement('span');
+  langLbl.textContent = lang === 'en' ? 'ID' : 'EN';
+  langBtn.replaceChildren(makeIcon(ICONS.globe), langLbl);
   $('ai-status-dot').className = isAiReady() ? 'dot ready' : 'dot';
   $('model-pill-btn')?.setAttribute('title', t('switchModel'));
   $('brand-home-btn')?.setAttribute('title', t('home'));
@@ -506,12 +522,25 @@ function renderSidebar() {
     const group = document.createElement('div');
     group.className = 'world-group';
 
+    const isWorldSelected = !state.activeSession && state.selectedWorldId === world.id;
     const header = document.createElement('div');
-    header.className = 'world-header';
+    header.className = isWorldSelected ? 'world-header active' : 'world-header';
+
+    const thumb = document.createElement('span');
+    thumb.className = 'world-thumb';
+    const thumbUrl = bannerUrlFor(world);
+    if (thumbUrl) {
+      const img = document.createElement('img');
+      img.src = thumbUrl;
+      img.alt = '';
+      img.addEventListener('error', () => thumb.replaceChildren(makeIcon(ICONS.book)), { once: true });
+      thumb.appendChild(img);
+    } else {
+      thumb.appendChild(makeIcon(ICONS.book));
+    }
 
     const titleBtn = document.createElement('button');
     titleBtn.type = 'button';
-    const isWorldSelected = !state.activeSession && state.selectedWorldId === world.id;
     titleBtn.className = isWorldSelected ? 'world-title active' : 'world-title';
     titleBtn.textContent = world.title;
     titleBtn.title = world.title;
@@ -520,11 +549,12 @@ function renderSidebar() {
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'world-mini-btn';
-    newBtn.textContent = '+';
     newBtn.title = t('newStoryBtn');
+    newBtn.setAttribute('aria-label', `${t('newStoryBtn')} (${world.title})`);
+    newBtn.appendChild(makeIcon(ICONS.plus));
     newBtn.addEventListener('click', () => openNewStoryModal(world.id));
 
-    header.append(titleBtn, newBtn);
+    header.append(thumb, titleBtn, newBtn);
     group.appendChild(header);
 
     const worldSessions = state.sessions.filter((s) => s.worldId === world.id);
@@ -534,6 +564,8 @@ function renderSidebar() {
       hint.textContent = t('noStories');
       group.appendChild(hint);
     } else {
+      const storiesWrap = document.createElement('div');
+      storiesWrap.className = 'world-stories';
       for (const s of worldSessions) {
         const row = document.createElement('div');
         row.className = state.activeSession?.id === s.id ? 'story-row active' : 'story-row';
@@ -541,7 +573,12 @@ function renderSidebar() {
         const itemBtn = document.createElement('button');
         itemBtn.type = 'button';
         itemBtn.className = 'story-item-btn';
-        itemBtn.textContent = s.title;
+        const storyIcon = makeIcon(ICONS.story);
+        storyIcon.classList.add('story-item-icon');
+        const storyText = document.createElement('span');
+        storyText.className = 'story-item-text';
+        storyText.textContent = s.title;
+        itemBtn.append(storyIcon, storyText);
         itemBtn.title = s.title;
         itemBtn.addEventListener('click', () => loadSession(s.id));
 
@@ -572,8 +609,9 @@ function renderSidebar() {
 
         actions.append(renBtn, delBtn);
         row.append(itemBtn, actions);
-        group.appendChild(row);
+        storiesWrap.appendChild(row);
       }
+      group.appendChild(storiesWrap);
     }
 
     container.appendChild(group);
@@ -2259,6 +2297,7 @@ $('gen-banner-btn').addEventListener('click', async () => {
     statusEl.className = 'field-hint ok';
     statusEl.textContent = t('bannerGeneratedToast');
     toast(t('bannerGeneratedToast'));
+    renderSidebar();
     renderMain();
   } catch (err) {
     renderWorldBannerPreview(curWorld, { loading: false });
@@ -2281,6 +2320,7 @@ $('remove-banner-btn').addEventListener('click', async () => {
     statusEl.className = 'field-hint ok';
     statusEl.textContent = t('bannerRemovedToast');
     toast(t('bannerRemovedToast'));
+    renderSidebar();
     renderMain();
   } catch (err) {
     statusEl.className = 'field-hint err';
