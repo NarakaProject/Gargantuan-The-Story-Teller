@@ -6,6 +6,7 @@ import { listModels, generateText, streamChat } from './lib/ai.js';
 import {
   checkDefaultProviderUpdates,
   getDefaultProviderStatus,
+  getDefaultServiceApiKey,
   startBackgroundUpdateWatcher,
   startDefaultService,
   stopAllServices,
@@ -111,6 +112,30 @@ async function serveStatic(res, pathname) {
   }
 }
 
+async function resolveDefaultProviderCfg(savedCfg, clientCfg) {
+  const merged = {
+    ...savedCfg,
+    ...(clientCfg && typeof clientCfg === 'object' ? clientCfg : {})
+  };
+  const status = await getDefaultProviderStatus();
+  if (!clientCfg?.baseUrl?.trim() && status.active) {
+    merged.baseUrl = status.activeBaseUrl;
+  }
+  const hasExplicitKey = Boolean(clientCfg?.keysText?.trim());
+  const hasSavedKey = Boolean(savedCfg?.keysText?.trim());
+  if (hasExplicitKey) {
+    merged.keysText = clientCfg.keysText;
+  } else if (clientCfg?.clearKeys) {
+    merged.keysText = '';
+  } else if (hasSavedKey) {
+    merged.keysText = savedCfg.keysText;
+  } else if (status.activeService === 'go' || (!status.activeService && status.config?.selectedService === 'go')) {
+    const autoKey = await getDefaultServiceApiKey('go');
+    if (autoKey) merged.keysText = autoKey;
+  }
+  return merged;
+}
+
 async function handleApi(req, res, url) {
   const method = req.method || 'GET';
   const p = url.pathname;
@@ -154,17 +179,13 @@ async function handleApi(req, res, url) {
     const { providerId, config } = await readBody(req);
     const settings = await getSettings();
     const savedCfg = settings.providers[providerId] || {};
-    let baseUrl = config?.baseUrl || savedCfg.baseUrl;
-    if (providerId === 'default' && !config?.baseUrl?.trim()) {
-      const st = await getDefaultProviderStatus();
-      if (st.active) baseUrl = st.activeBaseUrl;
-    }
-    const mergedCfg = {
-      ...savedCfg,
-      ...(config && typeof config === 'object' ? config : {}),
-      baseUrl,
-      keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
-    };
+    const mergedCfg = providerId === 'default'
+      ? await resolveDefaultProviderCfg(savedCfg, config)
+      : {
+          ...savedCfg,
+          ...(config && typeof config === 'object' ? config : {}),
+          keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
+        };
     const models = await listModels(providerId, mergedCfg);
     return sendJson(res, 200, { models, baseUrl: mergedCfg.baseUrl });
   }
@@ -173,17 +194,13 @@ async function handleApi(req, res, url) {
     const saved = await getSettings();
     const pid = providerId || saved.activeProvider;
     const savedCfg = saved.providers[pid] || {};
-    let baseUrl = config?.baseUrl || savedCfg.baseUrl;
-    if (pid === 'default' && !config?.baseUrl?.trim()) {
-      const st = await getDefaultProviderStatus();
-      if (st.active) baseUrl = st.activeBaseUrl;
-    }
-    const mergedCfg = {
-      ...savedCfg,
-      ...(config && typeof config === 'object' ? config : {}),
-      baseUrl,
-      keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
-    };
+    const mergedCfg = pid === 'default'
+      ? await resolveDefaultProviderCfg(savedCfg, config)
+      : {
+          ...savedCfg,
+          ...(config && typeof config === 'object' ? config : {}),
+          keysText: config?.keysText?.trim() ? config.keysText : (config?.clearKeys ? '' : savedCfg.keysText)
+        };
     const testSettings = {
       ...saved,
       activeProvider: pid,
@@ -220,6 +237,9 @@ async function handleApi(req, res, url) {
   if ((p === '/api/worlds/compress' || worldCompressMatch) && method === 'POST') {
     const body = await readBody(req);
     const settings = await getSettings();
+    if (settings.activeProvider === 'default') {
+      settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
+    }
     const worlds = await listWorlds();
     const savedWorld = worldCompressMatch ? worlds.find((w) => w.id === worldCompressMatch[1]) : null;
     const docs = Array.isArray(body.docs) && body.docs.length > 0
@@ -308,6 +328,9 @@ async function handleApi(req, res, url) {
 
     const body = await readBody(req);
     const settings = await getSettings();
+    if (settings.activeProvider === 'default') {
+      settings.providers.default = await resolveDefaultProviderCfg(settings.providers.default || {}, null);
+    }
     const worlds = await listWorlds();
     const world = worlds.find((w) => w.id === session.worldId) || null;
 

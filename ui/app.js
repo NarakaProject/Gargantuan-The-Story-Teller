@@ -1635,6 +1635,9 @@ function renderDefaultProviderPanel() {
     updAllBtn.classList.add('hidden');
   }
   $('dp-check-btn').disabled = Boolean(st.checking);
+  $('dp-note').textContent = st.autoKeyAvailable
+    ? `${t('dpAutoKeyNote')} ${t('dpRetryNote')}`
+    : t('dpRetryNote');
 }
 
 async function loadDefaultProviderStatus() {

@@ -103,20 +103,24 @@ class AsyncBridge:
 
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self._run_loop, daemon=True)
-        self.thread.start()
+        self._ready = threading.Event()
         self.client: GeminiClient | None = None
         self.init_lock: asyncio.Lock | None = None
         self.last_error: str | None = None
         self.authenticated = False
+        self.thread = threading.Thread(target=self._run_loop, daemon=True)
+        self.thread.start()
+        self._ready.wait(timeout=5.0)
 
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
         self.init_lock = asyncio.Lock()
+        self._ready.set()
         self.loop.run_forever()
 
     async def _ensure_client(self) -> GeminiClient:
-        assert self.init_lock is not None
+        if self.init_lock is None:
+            self.init_lock = asyncio.Lock()
         async with self.init_lock:
             if self.client is not None and getattr(self.client, "_running", False):
                 return self.client
@@ -137,17 +141,24 @@ class AsyncBridge:
                 )
                 return client
             except Exception as exc:
-                self.last_error = str(exc)
+                detail = str(exc).strip() or type(exc).__name__
+                self.last_error = detail
                 hint = (
-                    f" Add valid Gemini cookies to {COOKIES_PATH} or set GEMINI_SECURE_1PSID."
+                    f" Export valid Gemini cookies (__Secure-1PSID and __Secure-1PSIDTS) to {COOKIES_PATH} or set GEMINI_SECURE_1PSID."
                     if not psid
                     else ""
                 )
-                raise RuntimeError(f"Gemini-API init failed: {exc}.{hint}") from exc
+                raise RuntimeError(f"Gemini-API init failed: {detail}.{hint}") from exc
 
     def run_coro(self, coro: Any, timeout: float = 180.0) -> Any:
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except TimeoutError as exc:
+            fut.cancel()
+            raise RuntimeError(
+                f"Gemini-API timed out after {int(timeout)}s. If no cookies are set, add __Secure-1PSID to {COOKIES_PATH}."
+            ) from exc
 
     def get_models(self) -> list[str]:
         async def _list() -> list[str]:
@@ -265,7 +276,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     },
                 )
             except Exception as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": "bridge_error"}})
+                msg = str(exc).strip() or type(exc).__name__
+                self._send_json(502, {"error": {"message": msg, "type": "bridge_error"}})
             return
 
         self._send_json(404, {"error": {"message": "Not found."}})
